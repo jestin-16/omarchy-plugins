@@ -10,6 +10,14 @@ if [[ ${1:-} != --system ]]; then
   printf '%s\n' 'Installing Quiet, Balanced, Boost and Dynamic cooling.' \
     'Dynamic is the initial mode. The service manages fans and the CPU power profile.' \
     'The active local jestin session can select only fixed cooling operations.'
+  if [[ -f $setup_dir/bin/msi-cooling ]]; then
+    install -d -m 0755 /home/jestin/.local/bin
+    install -m 0755 "$setup_dir/bin/msi-cooling" /home/jestin/.local/bin/msi-cooling
+  fi
+  if [[ -f $setup_dir/bin/msi-cooler-boost ]]; then
+    install -d -m 0755 /home/jestin/.local/bin
+    install -m 0755 "$setup_dir/bin/msi-cooler-boost" /home/jestin/.local/bin/msi-cooler-boost
+  fi
   sudo /usr/bin/bash "$setup_dir/setup.sh" --system
   hyprctl reload
   errors=$(hyprctl configerrors)
@@ -53,8 +61,22 @@ systemd-analyze verify /etc/systemd/system/msi-cooling.service
 systemd-hwdb update
 udevadm control --reload
 udevadm trigger --action=change --subsystem-match=input --sysname-match='event*' --settle
+if [[ ! -e /sys/kernel/debug/ec/ec0/io ]]; then
+  modprobe ec_sys write_support=1 2>/dev/null || true
+fi
+if [[ -e /sys/kernel/debug/ec/ec0/io ]]; then
+  echo 'EC debug interface detected; Dynamic mode will use custom EC fan curve.'
+else
+  echo 'EC debug interface unavailable. Dynamic will use firmware auto fan control. Cooler Boost stays manual.'
+fi
 systemctl daemon-reload
+systemctl disable msi-cooling.service >/dev/null 2>&1 || true
 systemctl enable msi-cooling.service
+verify_output=$(systemd-analyze verify graphical.target 2>&1 || true)
+if grep -q 'msi-cooling\.service' <<<"$verify_output"; then
+  printf '%s\n' "$verify_output" | grep 'msi-cooling\.service' >&2 || true
+  exit 1
+fi
 systemctl restart msi-cooling.service
 for attempt in {1..20}; do
   if python3 -c 'import json,time; v=json.load(open("/run/msi-cooling/status.json")); assert time.time()-v["updated"]<10 and not v.get("error")' 2>/dev/null; then

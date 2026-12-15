@@ -11,12 +11,14 @@ import time
 HELPER = Path('/usr/local/libexec/msi-cooling-controller')
 STATUS = Path('/run/msi-cooling/status.json')
 MODES = ('quiet', 'balanced', 'dynamic', 'boost')
+DEFAULT_CURVE_TEMPS = (44, 52, 60, 68, 76, 84)
+DEFAULT_CURVE_SPEEDS = (30, 38, 46, 54, 60, 80, 100)
 UI_STATE = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'msi-cooling-ui'
 MODE_DETAILS = {
-    'quiet': 'Low power · automatic fans',
-    'balanced': 'Balanced power · automatic fans',
-    'dynamic': 'Power and cooling adjust to temperature',
-    'boost': 'Maximum cooling · louder fans',
+    'quiet': 'Low power · silent fans',
+    'balanced': 'Balanced power · firmware auto fans',
+    'dynamic': 'Custom heat-based fan speed curve',
+    'boost': 'Maximum cooling · full fan speed',
 }
 
 
@@ -44,8 +46,21 @@ def notify(message):
         pass
 
 
-def status():
-    value = json.loads(STATUS.read_text())
+def status(wait_s=0.0):
+    # The old daemon removes its snapshot and systemd returns before the
+    # new daemon publishes one. Only a missing snapshot merits a retry.
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            value = json.loads(STATUS.read_text())
+            break
+        except FileNotFoundError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    'Cooling status unavailable. Check: systemctl status msi-cooling.service'
+                ) from None
+            time.sleep(min(0.1, remaining))
     if time.time() - value['updated'] > 20:
         raise RuntimeError('Cooling service status is stale. Check: systemctl status msi-cooling')
     if value.get('error'):
@@ -55,17 +70,115 @@ def status():
 
 def describe(value):
     temp = value.get('temperature')
+    cpu_temp = value.get('cpu_temperature')
+    gpu_temp = value.get('gpu_temperature')
     speed = value.get('rpm')
-    return (f"{value['mode'].title()} — {value['stage']}\n"
-            f"{f'{temp:.0f}°C' if temp is not None else 'Temperature unavailable'} · "
-            f"{f'{speed:.0f} RPM' if speed is not None else 'RPM unavailable'}\n"
-            f"{value['profile']} · Boost {'ON (louder)' if value['boost'] else 'OFF'}")
+    target_fan = value.get('target_fan')
+    ec_fan = value.get('ec_fan')
+    fan_mode = value.get('fan_mode')
+    fan_plateau = value.get('fan_plateau')
+    rapl_w = value.get('rapl_w')
+    rapl_tau_s = value.get('rapl_tau_s')
+    pkg_power_w = value.get('pkg_power_w')
+    max_perf_pct = value.get('max_perf_pct')
+    no_turbo = value.get('no_turbo')
+    on_ac = value.get('on_ac')
+    temp_rate = value.get('temp_rate')
+    soak_temp = value.get('soak_temperature')
+    if gpu_temp is not None and cpu_temp is not None:
+        temp_text = f'CPU {cpu_temp:.0f}°C · GPU {gpu_temp:.0f}°C'
+        if temp is not None and round(temp) != round(cpu_temp):
+            temp_text += f' (load {temp:.0f}°C)'
+    elif gpu_temp is not None and temp is not None:
+        temp_text = f'{temp:.0f}°C · GPU {gpu_temp:.0f}°C'
+    else:
+        temp_text = f'{temp:.0f}°C' if temp is not None else 'Temperature unavailable'
+    if temp_rate is not None and abs(temp_rate) >= 0.5:
+        temp_text += f' ({temp_rate:+.1f}°C/s)'
+
+    rpm_text = f'{speed:.0f} RPM' if speed is not None else 'RPM unavailable'
+    if fan_plateau and speed is not None:
+        rpm_text += ' (EC ceiling)'
+    fan_parts = [rpm_text]
+    if target_fan is not None:
+        fan_parts.append(f'{target_fan}% target')
+    if ec_fan is not None:
+        fan_parts.append(f'{ec_fan}% EC')
+
+    mode_parts = [value['profile']]
+    if rapl_w and len(rapl_w) == 2:
+        power_text = f'{rapl_w[0]}W/{rapl_w[1]}W'
+        if rapl_tau_s is not None:
+            power_text += f'·{rapl_tau_s:.0f}s'
+        if pkg_power_w is not None:
+            power_text = f'{pkg_power_w:.1f}W / {power_text}'
+        mode_parts.append(power_text)
+    elif pkg_power_w is not None:
+        mode_parts.append(f'{pkg_power_w:.1f}W')
+    if no_turbo:
+        mode_parts.append('turbo:off')
+    elif max_perf_pct is not None and max_perf_pct < 100:
+        mode_parts.append(f'cpu:{max_perf_pct}%')
+    if fan_mode:
+        mode_parts.append(f'fan:{fan_mode}')
+    if on_ac is not None:
+        mode_parts.append('AC' if on_ac else 'BAT')
+    if soak_temp is not None:
+        mode_parts.append(f'soak proxy {soak_temp:.1f}°C')
+    mode_parts.append(f"Boost {'ON (louder)' if value['boost'] else 'OFF'}")
+    lines = [
+        f"{value['mode'].title()} — {value['stage']}",
+        f"{temp_text} · {' · '.join(fan_parts)}",
+        ' · '.join(mode_parts),
+    ]
+    if value.get('battery_pct') is not None and on_ac is False:
+        lines[-1] += f" · {value['battery_pct']}% battery"
+    if value.get('lid_guard'):
+        state = value.get('lid_sleep')
+        remaining = value.get('lid_sleep_in_s')
+        if state == 'pending' and remaining is not None:
+            lines.append(f'Closed lid · sleep check in {remaining}s')
+        elif state:
+            lines.append(f'Closed lid · sleep {state}')
+    reason = value.get('ec_probe_reason')
+    if value['mode'] == 'dynamic' and not value.get('curve_active') and reason and reason != 'ok':
+        lines.append(f'EC fallback: {reason}')
+    return '\n'.join(lines)
+
+
+def describe_curve():
+    temps = list(DEFAULT_CURVE_TEMPS)
+    speeds = list(DEFAULT_CURVE_SPEEDS)
+    active = None
+    try:
+        value = status()
+        if len(value.get('curve_temps', [])) == 6 and len(value.get('curve_speeds', [])) == 7:
+            temps = value['curve_temps']
+            speeds = value['curve_speeds']
+        active = value.get('curve_active')
+    except (OSError, ValueError, RuntimeError):
+        pass
+    lines = [f'<{temps[0]}°C: {speeds[0]}%']
+    for i in range(len(temps) - 1):
+        lines.append(f'{temps[i]}–{temps[i + 1] - 1}°C: {speeds[i + 1]}%')
+    lines.append(f'>={temps[-1]}°C: {speeds[-1]}%')
+    header = 'Custom heat curve'
+    if active is True:
+        header += ' (EC active)'
+    elif active is False:
+        header += ' (EC inactive)'
+    return header + '\n' + ' · '.join(lines)
 
 
 def perform():
     command = sys.argv[1] if len(sys.argv) == 2 else 'status' if len(sys.argv) == 1 else ''
-    if command not in (*MODES, 'toggle', 'cycle', 'status'):
-        raise ValueError('Usage: msi-cooling [quiet|balanced|dynamic|boost|toggle|cycle|status]')
+    if command not in (*MODES, 'toggle', 'cycle', 'status', 'curve'):
+        raise ValueError('Usage: msi-cooling [quiet|balanced|dynamic|boost|toggle|cycle|status|curve]')
+    if command == 'curve':
+        message = describe_curve()
+        print(message)
+        notify(message)
+        return
     if not HELPER.exists():
         # Keep the original shortcut working until the new service is installed.
         if command == 'toggle':
@@ -88,7 +201,7 @@ def perform():
         # controller tick; old RPM/temperature samples do not describe this selection.
         message = f'{mode.title()} selected\n{MODE_DETAILS[mode]}'
     else:
-        value = status()
+        value = status(wait_s=3.0)
         message = describe(value)
     print(message)
     notify(message)
