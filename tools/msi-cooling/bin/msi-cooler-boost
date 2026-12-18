@@ -3,7 +3,8 @@ set -euo pipefail
 if [[ $# == 1 && $1 == status ]]; then
   cat /sys/devices/platform/msi-ec/cooler_boost
 elif [[ $# == 0 ]]; then
-  exec /home/jestin/.local/bin/msi-cooling toggle
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  exec "$script_dir/msi-cooling" toggle
 else
   echo 'Usage: msi-cooler-boost [status]' >&2
   exit 2

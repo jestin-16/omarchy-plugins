@@ -18,15 +18,9 @@ and are not updated by `omarchy plugin update crmne.lyrics`.
 
 Validation: `node --test tests/lyrics.test.cjs`, `omarchy plugin validate .`.
 
-Backup before this change: /home/jestin/.config/omarchy/backups/media-glow-lyrics-20261117-162939/jestin.media
-
-Backup before the compact redesign: /home/jestin/.config/omarchy/backups/media-before-clean-20261117-165110/jestin.media
-
 Visual refinement: dark blue selected player, artwork outline, stronger title,
 subtle hover feedback and keyboard-focusable controls.
-Backup before refinement: /home/jestin/.config/omarchy/backups/media-before-polish-20261117-165328/jestin.media
 
 Motion: directional popup entrance, expanding/fading drawers, track-change
 transition, artwork fade-in, eased seek progress, and selection/lyric highlights.
 All durations follow Omarchy reduced motion; no continuous decorative loops.
-Backup before motion: /home/jestin/.config/omarchy/backups/media-before-motion-20261117-165655/jestin.media

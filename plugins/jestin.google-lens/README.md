@@ -5,8 +5,7 @@ A lightweight Google Lens screen snip and visual search overlay for Omarchy and 
 An optional [native Lensdesk preview](native/README.md) now provides an embedded
 results panel, clipboard/file/drop input, crop/undo, and local text extraction.
 It is installed separately and does not replace this launcher until its live
-Google compatibility has been verified. See [CHECKPOINT.md](CHECKPOINT.md) for
-the implementation status and resume instructions.
+Google compatibility has been verified.
 
 ## Features
 
@@ -36,8 +35,9 @@ cd omarchy-google-lens
 Add to `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + SHIFT + L", "Google Lens", "/home/jestin/.local/bin/google-lens")
-o.bind("SUPER + SHIFT + PRINT", "Google Lens", "/home/jestin/.local/bin/google-lens")
+local google_lens = (os.getenv("HOME") or "") .. "/.local/bin/google-lens"
+o.bind("SUPER + SHIFT + L", "Google Lens", google_lens)
+o.bind("SUPER + SHIFT + PRINT", "Google Lens", google_lens)
 ```
 
 ### Hyprland Window Rules

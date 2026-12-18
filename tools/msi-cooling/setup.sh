@@ -1,22 +1,23 @@
 #!/bin/bash
-# Run without sudo in Jestin's desktop terminal; elevation is limited to installation.
+# Run without sudo from your desktop terminal; elevation is limited to installation.
 set -euo pipefail
 export PATH=/usr/bin:/bin
 setup_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ ${1:-} != --system ]]; then
-  [[ $# == 0 && $EUID != 0 && $(id -un) == jestin ]] || {
-    echo "Run this without sudo from Jestin's desktop terminal." >&2; exit 1;
+  [[ $# == 0 && $EUID != 0 ]] || {
+    echo "Run this without sudo from your desktop terminal." >&2; exit 1;
   }
+  local_bin="$HOME/.local/bin"
   printf '%s\n' 'Installing Quiet, Balanced, Boost and Dynamic cooling.' \
     'Dynamic is the initial mode. The service manages fans and the CPU power profile.' \
-    'The active local jestin session can select only fixed cooling operations.'
+    'The active local user session can select only fixed cooling operations.'
   if [[ -f $setup_dir/bin/msi-cooling ]]; then
-    install -d -m 0755 /home/jestin/.local/bin
-    install -m 0755 "$setup_dir/bin/msi-cooling" /home/jestin/.local/bin/msi-cooling
+    install -d -m 0755 "$local_bin"
+    install -m 0755 "$setup_dir/bin/msi-cooling" "$local_bin/msi-cooling"
   fi
   if [[ -f $setup_dir/bin/msi-cooler-boost ]]; then
-    install -d -m 0755 /home/jestin/.local/bin
-    install -m 0755 "$setup_dir/bin/msi-cooler-boost" /home/jestin/.local/bin/msi-cooler-boost
+    install -d -m 0755 "$local_bin"
+    install -m 0755 "$setup_dir/bin/msi-cooler-boost" "$local_bin/msi-cooler-boost"
   fi
   sudo /usr/bin/bash "$setup_dir/setup.sh" --system
   hyprctl reload
@@ -25,14 +26,14 @@ if [[ ${1:-} != --system ]]; then
     printf 'Hyprland configuration errors:\n%s\n' "$errors" >&2
     exit 1
   fi
-  /home/jestin/.local/bin/msi-cooling status
+  "$local_bin/msi-cooling" status
   printf '%s\n' 'Fn+F7 / Super+F7: cycle Quiet -> Balanced -> Dynamic -> Boost -> Quiet.' \
     'Super+Shift+F7: cycle modes. Super+Ctrl+F7: Dynamic. Super+Alt+F7: status.' \
     'If Fn+F7 has not worked since the initial mapping, save work and log out/in once.' \
     'To return control to firmware/Omarchy: sudo systemctl disable --now msi-cooling.service'
   exit
 fi
-[[ $# == 1 && $EUID == 0 && ${SUDO_USER:-} == jestin ]] || exit 1
+[[ $# == 1 && $EUID == 0 && -n ${SUDO_USER:-} ]] || exit 1
 [[ $(cat /sys/class/dmi/id/product_name) == 'GF63 Thin 11UC' ]] || {
   echo 'This setup is scoped to the GF63 Thin 11UC.' >&2; exit 1;
 }

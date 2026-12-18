@@ -72,8 +72,7 @@
     {
       "path": "tools/msi-cooling",
       "purpose": "Cooling presets and temperature-responsive fan control",
-      "hardware": "MSI GF63 Thin 11UC",
-      "user": "jestin"
+      "hardware": "MSI GF63 Thin 11UC"
     }
   ]
 }

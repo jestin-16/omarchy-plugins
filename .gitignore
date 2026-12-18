@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 *.log
 *.bak
+*.bak-*
 *.swp
 *~
 .DS_Store

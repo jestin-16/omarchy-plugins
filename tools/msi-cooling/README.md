@@ -1,6 +1,6 @@
 # MSI cooling presets
 
-Personal setup for **user `jestin` on an MSI GF63 Thin 11UC**, with Omarchy,
+Setup for **an MSI GF63 Thin 11UC**, with Omarchy,
 `msi-ec`, and power-profiles-daemon already installed. Paths, Polkit authorization,
 and the keyboard hardware match deliberately target that setup.
 
@@ -150,7 +150,7 @@ install -m 0755 tools/msi-cooling/bin/msi-cooler-boost ~/.local/bin/msi-cooler-b
 ```
 
 Add the contents of `bindings.lua` to `~/.config/hypr/bindings.lua`, replacing any
-older cooling bindings rather than duplicating them. Then run as Jestin, without
+older cooling bindings rather than duplicating them. Then run as your user, without
 prefixing the setup command with sudo:
 
 ```bash

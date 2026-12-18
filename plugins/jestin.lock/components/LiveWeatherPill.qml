@@ -42,7 +42,7 @@ Rectangle {
     Text {
       anchors.verticalCenter: parent.verticalCenter
       text: (weather.tempC.length > 0 ? weather.tempC + " " : "")
-        + (weather.place.length > 0 ? weather.place : (weather.condition.length > 0 ? weather.condition : "Munnar"))
+        + (weather.place.length > 0 ? weather.place : (weather.condition.length > 0 ? weather.condition : "Weather"))
       textFormat: Text.PlainText
       font.family: "Adwaita Sans"
       font.pixelSize: 12

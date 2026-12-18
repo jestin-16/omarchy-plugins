@@ -33,12 +33,12 @@ DesignBase {
   // --- DYNAMIC GREETING ---
   readonly property string cuteGreeting: {
     var h = now.getHours()
-    var name = lock.displayName.length > 0 ? lock.displayName : "Jestin"
-    if (h < 5) return "Quiet night in Tokyo · Sweet dreams, " + name + " 🌙"
-    if (h < 12) return "Good morning, " + name + " · Ready for a great day? ☀️"
-    if (h < 17) return "Good afternoon, " + name + " · Stay hydrated 🍵"
-    if (h < 22) return "Good evening, " + name + " · Time to unwind 🌸"
-    return "Late night hours · Rest well, " + name + " ✨"
+    var who = lock.displayName.length > 0 ? ", " + lock.displayName : ""
+    if (h < 5) return "Quiet night in Tokyo · Sweet dreams" + who + " 🌙"
+    if (h < 12) return "Good morning" + who + " · Ready for a great day? ☀️"
+    if (h < 17) return "Good afternoon" + who + " · Stay hydrated 🍵"
+    if (h < 22) return "Good evening" + who + " · Time to unwind 🌸"
+    return "Late night hours · Rest well" + who + " ✨"
   }
 
   // --- NEKO COMPANION STATE LOGIC ---
@@ -240,7 +240,7 @@ DesignBase {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: (weatherSource.tempC.length > 0 ? weatherSource.tempC + " " : "")
-              + (weatherSource.place.length > 0 ? weatherSource.place : (weatherSource.condition.length > 0 ? weatherSource.condition : "Munnar"))
+              + (weatherSource.place.length > 0 ? weatherSource.place : (weatherSource.condition.length > 0 ? weatherSource.condition : "Weather"))
             textFormat: Text.PlainText
             font.family: "Adwaita Sans"
             font.pixelSize: 12

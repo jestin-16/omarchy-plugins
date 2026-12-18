@@ -48,7 +48,7 @@ replacement lock service.
 
 [`tools/msi-cooling`](tools/msi-cooling/README.md) preserves the Quiet, Balanced,
 Dynamic, and Boost presets, the temperature controller, and the Fn+F7/Super+F7
-mode cycle. This is a personal setup for Jestin's MSI GF63 Thin 11UC, not a generic
+mode cycle. This setup targets the MSI GF63 Thin 11UC, not a generic
 fan-control installer. Its README covers installation, thresholds, and stopping
 the service.
 
