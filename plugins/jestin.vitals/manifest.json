@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "jestin.vitals",
+  "name": "System Vitals",
+  "version": "2.0.0",
+  "author": "jestin",
+  "description": "Search-triggered dashboard for System CPU/RAM/Swap, MSI Cooling, and Docker/Dev Ports with zero idle RAM",
+  "kinds": [
+    "panel"
+  ],
+  "entryPoints": {
+    "panel": "Panel.qml"
+  }
+}

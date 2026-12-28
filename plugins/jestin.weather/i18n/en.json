@@ -1,0 +1,14 @@
+{
+  "locations.add": "Add location",
+  "locations.setHome": "Set as home",
+  "locations.remove": "Remove location",
+  "locations.refresh": "Refresh weather",
+  "locations.homeBadge": "Home",
+  "locations.searchPlaceholder": "City name or coordinates (lat, lon or DMS)",
+  "locations.lookupCoords": "Look up coordinates: %1",
+  "locations.cancel": "Cancel",
+  "stats.feels": "Feels",
+  "stats.wind": "Wind",
+  "stats.humid": "Humid",
+  "status.fetching": "Fetching weather…"
+}

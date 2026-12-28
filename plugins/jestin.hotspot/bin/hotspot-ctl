@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""NetworkManager Wi-Fi hotspot helper for the jestin.hotspot Omarchy plugin."""
+
+import json
+import re
+import subprocess
+import sys
+
+
+def run(args):
+    return subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        env={"LC_ALL": "C", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/bin:/bin"},
+    )
+
+
+def detect_wifi_iface():
+    res = run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"])
+    if res.returncode != 0:
+        return ""
+    for line in res.stdout.splitlines():
+        parts = line.split(":", 1)
+        if len(parts) == 2 and parts[1].strip() == "wifi":
+            return parts[0].strip()
+    return ""
+
+
+def find_hotspot_profile():
+    """Return (name, uuid) for the saved Hotspot/AP Wi-Fi profile, if any."""
+    res = run(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"])
+    if res.returncode != 0:
+        return ("", "")
+
+    fallback = ("", "")
+    for line in res.stdout.splitlines():
+        parts = line.split(":")
+        if len(parts) < 3:
+            continue
+        name, uuid, ctype = parts[0], parts[1], parts[2]
+        if ctype not in ("802-11-wireless", "wifi"):
+            continue
+        mode_res = run(["nmcli", "-g", "802-11-wireless.mode", "connection", "show", "uuid", uuid])
+        if mode_res.returncode == 0 and mode_res.stdout.strip() == "ap":
+            if name == "Hotspot":
+                return (name, uuid)
+            if not fallback[1]:
+                fallback = (name, uuid)
+    return fallback
+
+
+def active_ap_info(iface):
+    """Check if iface is currently running an AP connection."""
+    if not iface:
+        return (False, "", "")
+    res = run(["nmcli", "-t", "-f", "GENERAL.CON-UUID,GENERAL.STATE,IP4.ADDRESS", "device", "show", iface])
+    if res.returncode != 0:
+        return (False, "", "")
+    uuid = ""
+    state = ""
+    ip4 = ""
+    for line in res.stdout.splitlines():
+        if line.startswith("GENERAL.CON-UUID:"):
+            uuid = line.split(":", 1)[1].strip()
+        elif line.startswith("GENERAL.STATE:"):
+            state = line.split(":", 1)[1].strip()
+        elif line.startswith("IP4.ADDRESS[1]:") or line.startswith("IP4.ADDRESS:"):
+            ip4 = line.split(":", 1)[1].strip()
+    if not uuid or uuid == "--" or not state.startswith("100"):
+        return (False, "", "")
+    mode_res = run(["nmcli", "-g", "802-11-wireless.mode", "connection", "show", "uuid", uuid])
+    if mode_res.returncode == 0 and mode_res.stdout.strip() == "ap":
+        return (True, uuid, ip4)
+    return (False, "", "")
+
+
+def upstream_info(hotspot_iface):
+    res = run(["ip", "-4", "route", "show", "default"])
+    if res.returncode != 0:
+        return ("", "")
+    for line in res.stdout.splitlines():
+        m = re.search(r"\bdev\s+(\S+)", line)
+        if not m:
+            continue
+        dev = m.group(1)
+        if dev == hotspot_iface:
+            continue
+        con_res = run(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", dev])
+        con_name = con_res.stdout.strip() if con_res.returncode == 0 else ""
+        return (dev, con_name if con_name and con_name != "--" else dev)
+    return ("", "")
+
+
+def connected_clients(iface):
+    if not iface:
+        return []
+    neigh_by_mac = {}
+    neigh_res = run(["ip", "-4", "neigh", "show", "dev", iface])
+    if neigh_res.returncode == 0:
+        for line in neigh_res.stdout.splitlines():
+            parts = line.split()
+            ip_addr = parts[0] if parts else ""
+            if "lladdr" in parts:
+                idx = parts.index("lladdr")
+                if idx + 1 < len(parts):
+                    neigh_by_mac[parts[idx + 1].lower()] = ip_addr
+
+    clients = []
+    dump_res = run(["iw", "dev", iface, "station", "dump"])
+    if dump_res.returncode != 0:
+        return clients
+
+    current = None
+    for raw in dump_res.stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("Station "):
+            if current:
+                clients.append(current)
+            mac = line.split()[1].lower()
+            current = {
+                "mac": mac,
+                "ip": neigh_by_mac.get(mac, ""),
+                "signal": "",
+                "rxBytes": 0,
+                "txBytes": 0,
+                "connectedSec": 0,
+            }
+        elif current:
+            if line.startswith("signal:"):
+                current["signal"] = line.split(":", 1)[1].strip()
+            elif line.startswith("rx bytes:"):
+                try:
+                    current["rxBytes"] = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif line.startswith("tx bytes:"):
+                try:
+                    current["txBytes"] = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif line.startswith("connected time:"):
+                m = re.search(r"(\d+)\s+seconds", line)
+                if m:
+                    current["connectedSec"] = int(m.group(1))
+    if current:
+        clients.append(current)
+    return clients
+
+
+def profile_meta(uuid):
+    if not uuid:
+        return ("", "bg")
+    res = run(["nmcli", "-g", "802-11-wireless.ssid,802-11-wireless.band", "connection", "show", "uuid", uuid])
+    if res.returncode != 0:
+        return ("", "bg")
+    lines = res.stdout.splitlines()
+    ssid = lines[0].strip() if len(lines) > 0 else ""
+    band = lines[1].strip() if len(lines) > 1 and lines[1].strip() in ("bg", "a") else "bg"
+    return (ssid, band)
+
+
+def active_radio_info(iface):
+    """Return (channel, width_mhz) from `iw dev <iface> info`."""
+    if not iface:
+        return ("", "")
+    res = run(["iw", "dev", iface, "info"])
+    if res.returncode != 0:
+        return ("", "")
+    m = re.search(r"\bchannel\s+(\d+)\s+\([^)]+\),\s+width:\s+(\d+\s*MHz)", res.stdout)
+    if m:
+        return (m.group(1), m.group(2))
+    m2 = re.search(r"\bchannel\s+(\d+)\b", res.stdout)
+    return (m2.group(1), "") if m2 else ("", "")
+
+
+def cmd_status():
+    iface = detect_wifi_iface()
+    active, active_uuid, ip4 = active_ap_info(iface)
+    prof_name, prof_uuid = find_hotspot_profile()
+    meta_uuid = active_uuid or prof_uuid
+    ssid, band = profile_meta(meta_uuid)
+    up_dev, up_name = upstream_info(iface)
+    clients = connected_clients(iface) if active else []
+    channel, width = active_radio_info(iface) if active else ("", "")
+    payload = {
+        "iface": iface,
+        "active": active,
+        "profileExists": bool(prof_uuid),
+        "profileName": prof_name,
+        "ssid": ssid,
+        "band": band,
+        "channel": channel,
+        "width": width,
+        "ip4": ip4,
+        "upstreamDev": up_dev,
+        "upstreamName": up_name,
+        "clients": clients,
+    }
+    print(json.dumps(payload))
+    return 0
+
+
+def cmd_secret():
+    _, prof_uuid = find_hotspot_profile()
+    if not prof_uuid:
+        return 1
+    res = run(["nmcli", "--show-secrets", "-g", "802-11-wireless-security.psk", "connection", "show", "uuid", prof_uuid])
+    if res.returncode != 0:
+        return 1
+    print(res.stdout.rstrip("\n"))
+    return 0
+
+
+def cmd_up():
+    _, prof_uuid = find_hotspot_profile()
+    if not prof_uuid:
+        print("No saved Hotspot profile found. Configure SSID and passphrase first.", file=sys.stderr)
+        return 1
+    _, band = profile_meta(prof_uuid)
+    if band == "a":
+        # Channels 36-144 are marked (no IR) on this adapter/regdomain; pin to 149 at 80 MHz.
+        run([
+            "nmcli", "connection", "modify", "uuid", prof_uuid,
+            "802-11-wireless.channel", "149",
+            "802-11-wireless.channel-width", "80mhz",
+        ])
+    res = run(["nmcli", "connection", "up", "uuid", prof_uuid])
+    if res.returncode != 0:
+        print(res.stderr.strip() or res.stdout.strip() or "Failed to start hotspot", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_down():
+    iface = detect_wifi_iface()
+    active, active_uuid, _ = active_ap_info(iface)
+    _, prof_uuid = find_hotspot_profile()
+    target_uuid = active_uuid or prof_uuid
+    if not target_uuid:
+        return 0
+    res = run(["nmcli", "connection", "down", "uuid", target_uuid])
+    if res.returncode != 0 and active:
+        print(res.stderr.strip() or res.stdout.strip() or "Failed to stop hotspot", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_toggle():
+    iface = detect_wifi_iface()
+    active, _, _ = active_ap_info(iface)
+    return cmd_down() if active else cmd_up()
+
+
+def cmd_apply(args):
+    if len(args) < 3:
+        print("Usage: hotspot-ctl apply <ssid> <password> <band>", file=sys.stderr)
+        return 2
+    ssid, password, band = args[0], args[1], args[2]
+    if not (1 <= len(ssid) <= 32):
+        print("SSID must be 1 to 32 characters.", file=sys.stderr)
+        return 2
+    if band not in ("bg", "a"):
+        print("Band must be 'bg' (2.4 GHz) or 'a' (5 GHz).", file=sys.stderr)
+        return 2
+
+    iface = detect_wifi_iface()
+    if not iface:
+        print("No Wi-Fi adapter found.", file=sys.stderr)
+        return 1
+
+    channel = "149" if band == "a" else "0"
+    width = "80mhz" if band == "a" else "auto"
+
+    _, prof_uuid = find_hotspot_profile()
+    if prof_uuid:
+        if password and not (8 <= len(password) <= 63):
+            print("Passphrase must be 8 to 63 characters.", file=sys.stderr)
+            return 2
+        mod_args = [
+            "nmcli", "connection", "modify", "uuid", prof_uuid,
+            "802-11-wireless.ssid", ssid,
+            "802-11-wireless.band", band,
+            "802-11-wireless.channel", channel,
+            "802-11-wireless.channel-width", width,
+        ]
+        if password:
+            mod_args.extend([
+                "802-11-wireless-security.key-mgmt", "wpa-psk",
+                "802-11-wireless-security.psk", password,
+            ])
+        mod_res = run(mod_args)
+        if mod_res.returncode != 0:
+            print(mod_res.stderr.strip() or "Failed to update hotspot settings", file=sys.stderr)
+            return 1
+        # Bounce or start the hotspot so the updated settings apply right away.
+        run(["nmcli", "connection", "down", "uuid", prof_uuid])
+        up_res = run(["nmcli", "connection", "up", "uuid", prof_uuid])
+        if up_res.returncode != 0:
+            print(up_res.stderr.strip() or up_res.stdout.strip() or "Failed to start hotspot", file=sys.stderr)
+            return 1
+        return 0
+
+    if not (8 <= len(password) <= 63):
+        print("Passphrase must be 8 to 63 characters.", file=sys.stderr)
+        return 2
+    create_args = [
+        "nmcli", "device", "wifi", "hotspot",
+        "ifname", iface,
+        "band", band,
+    ]
+    if band == "a":
+        create_args.extend(["channel", "149"])
+    create_args.extend(["ssid", ssid, "password", password])
+    create_res = run(create_args)
+    if create_res.returncode != 0:
+        print(create_res.stderr.strip() or create_res.stdout.strip() or "Failed to create hotspot", file=sys.stderr)
+        return 1
+    if band == "a":
+        _, new_uuid = find_hotspot_profile()
+        if new_uuid:
+            run(["nmcli", "connection", "modify", "uuid", new_uuid, "802-11-wireless.channel-width", "80mhz"])
+            run(["nmcli", "connection", "up", "uuid", new_uuid])
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: hotspot-ctl <status|secret|up|down|toggle|apply>", file=sys.stderr)
+        return 2
+    cmd = sys.argv[1]
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "secret":
+        return cmd_secret()
+    if cmd == "up":
+        return cmd_up()
+    if cmd == "down":
+        return cmd_down()
+    if cmd == "toggle":
+        return cmd_toggle()
+    if cmd == "apply":
+        return cmd_apply(sys.argv[2:])
+    print(f"Unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

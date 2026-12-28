@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "jestin.hotspot",
+  "name": "Hotspot",
+  "version": "1.0.0",
+  "author": "jestin",
+  "description": "Manage Wi-Fi hotspot and tethering from the Omarchy menu",
+  "kinds": [
+    "panel"
+  ],
+  "entryPoints": {
+    "panel": "Panel.qml"
+  }
+}

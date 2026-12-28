@@ -1,0 +1,31 @@
+{
+  "title": "Wi-Fi Hotspot",
+  "status.active": "Active",
+  "status.off": "Off",
+  "status.starting": "Starting…",
+  "status.stopping": "Stopping…",
+  "status.unavailable": "No Wi-Fi adapter",
+  "meta.sharing": "Sharing %1 (%2)",
+  "meta.noUpstream": "Local only · no internet upstream",
+  "section.settings": "HOTSPOT SETTINGS",
+  "section.clients": "CONNECTED DEVICES",
+  "field.ssid": "Network Name (SSID)",
+  "field.password": "Passphrase (min 8 chars)",
+  "field.band": "Band",
+  "band.24": "2.4 GHz",
+  "band.5": "5 GHz",
+  "action.apply": "Save & Start",
+  "action.applyActive": "Save & Restart",
+  "action.qr": "QR Code",
+  "action.copyPassword": "Copy Password",
+  "action.copied": "Copied",
+  "action.showPassword": "Show password",
+  "action.hidePassword": "Hide password",
+  "clients.empty": "No devices connected yet",
+  "clients.count": {
+    "one": "%1 device connected",
+    "other": "%1 devices connected"
+  },
+  "error.ssidRequired": "Network name (SSID) is required (1–32 characters).",
+  "error.passwordLength": "Passphrase must be 8–63 characters."
+}

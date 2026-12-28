@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "jestin.sysmon",
+  "name": "System Monitor",
+  "version": "1.1.0",
+  "author": "jestin",
+  "description": "Live RAM pill for the bar with a CPU, RAM, and Swap hover card",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "System Monitor",
+    "description": "Shows live RAM usage on the bar and full system stats on hover",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "schema": [
+      {
+        "key": "barMode",
+        "type": "enum",
+        "label": "Bar display",
+        "options": ["RAM", "Both"],
+        "defaultValue": "RAM"
+      }
+    ]
+  }
+}
