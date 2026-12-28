@@ -1,0 +1,541 @@
+diff --git a/MusicWidget.qml b/MusicWidget.qml
+index 5ee62e0..898c46d 100644
+--- a/MusicWidget.qml
++++ b/MusicWidget.qml
+@@ -4,6 +4,8 @@ import qs.Ui
+ import qs.Commons
+ import qs.Commons as Commons
+ import "Playback.js" as Playback
++import "MediaModel.js" as MediaModel
++import "YouTubeMusic.js" as YouTubeMusic
+ 
+ Panel {
+   id: root
+@@ -18,6 +20,10 @@ Panel {
+   readonly property var sourcePlayers: mediaService ? mediaService.sourcePlayers : []
+   readonly property string title: activePlayer ? (activePlayer.trackTitle || strings.t("unknownTrack")) : strings.t("nothingPlaying")
+   readonly property string artist: activePlayer ? (activePlayer.trackArtist || strings.t("unknownArtist")) : strings.t("startMusic")
++  readonly property string ytMusicUrl: activePlayer && activePlayer.metadata && typeof activePlayer.metadata["xesam:url"] === "string"
++    ? activePlayer.metadata["xesam:url"] : ""
++  readonly property bool isYouTubeMusic: YouTubeMusic.isYouTubeMusicUrl(ytMusicUrl)
++  readonly property string ytMusicVideoId: YouTubeMusic.extractVideoId(ytMusicUrl)
+   readonly property color detailColor: Commons.Color.popups.text
+ 
+   function previousOrRestart() {
+@@ -29,6 +35,28 @@ Panel {
+     url: root.opened && root.activePlayer ? (root.activePlayer.trackArtUrl || "") : ""
+   }
+ 
++  YouTubeMusicLike {
++    id: ytLike
++    isYouTubeMusic: root.isYouTubeMusic
++    videoId: root.ytMusicVideoId
++    trackTitle: root.activePlayer && root.activePlayer.trackTitle ? root.activePlayer.trackTitle : ""
++    trackArtist: root.activePlayer && root.activePlayer.trackArtist ? root.activePlayer.trackArtist : ""
++    trackAlbum: root.activePlayer && root.activePlayer.trackAlbum ? root.activePlayer.trackAlbum : ""
++    playing: !!(root.activePlayer && root.activePlayer.isPlaying)
++    active: root.opened
++    onActionCompleted: function(ok, isLiked, errorCode) {
++      var shell = root.mediaService && root.mediaService.shell ? root.mediaService.shell : root.bar?.shell
++      if (!shell) return
++      var msg = ok
++        ? (isLiked ? strings.t("savedToLiked") : strings.t("removedFromLiked")).arg(root.title)
++        : (errorCode === "not_signed_in" ? strings.t("ytSignInRequired") : strings.t("likeFailed"))
++      shell.summon("omarchy.osd", JSON.stringify({
++        icon: "media",
++        message: MediaModel.safeDisplayText(msg)
++      }))
++    }
++  }
++
+   implicitWidth: button.implicitWidth
+   implicitHeight: button.implicitHeight
+ 
+@@ -49,226 +77,260 @@ Panel {
+     bar: root.bar
+     owner: root
+     open: root.opened
+-    focusTarget: column
++    focusTarget: popup.loadedContent
+     contentWidth: popup.fittedContentWidth(Style.space(360))
+-    contentHeight: popup.fittedContentHeight(column.implicitHeight)
++    contentHeight: popup.fittedContentHeight(popup.loadedContentHeight || Style.space(132))
+ 
+-    Column {
+-      id: column
+-      focus: true
+-      Keys.onEscapePressed: root.close()
+-      anchors.fill: parent
+-      spacing: Style.space(10)
+-
+-      Row {
++    // Lazy content keeps the popup subtree and image texture out of shell RAM until opened.
++    content: Component {
++      Column {
++        id: column
++        focus: true
++        Keys.onEscapePressed: root.close()
++        width: parent ? parent.width : Style.space(360)
+         spacing: Style.space(10)
+-        width: parent.width
+ 
+-        BorderSurface {
+-          width: Style.space(88)
+-          height: Style.space(88)
+-          radius: Style.cornerRadius
+-          color: Style.normalFillFor(root.detailColor, Commons.Color.accent)
+-          borderSpec: Border.controlSpec("normal", root.detailColor, Commons.Color.accent)
++        Row {
++          spacing: Style.space(10)
++          width: parent.width
+ 
+-          Image {
+-            id: albumArt
+-            anchors.fill: parent
+-            anchors.margins: Style.space(2)
+-            fillMode: Image.PreserveAspectCrop
+-            asynchronous: true
+-            source: artwork.source
+-            sourceSize.width: 256
+-            sourceSize.height: 256
+-            cache: false
+-            visible: status === Image.Ready
++          BorderSurface {
++            width: Style.space(88)
++            height: Style.space(88)
++            radius: Style.cornerRadius
++            color: Style.normalFillFor(root.detailColor, Commons.Color.accent)
++            borderSpec: Border.controlSpec("normal", root.detailColor, Commons.Color.accent)
++
++            Image {
++              id: albumArt
++              anchors.fill: parent
++              anchors.margins: Style.space(2)
++              fillMode: Image.PreserveAspectCrop
++              asynchronous: true
++              source: artwork.source
++              sourceSize.width: Math.round(Style.space(88) * 1.5)
++              sourceSize.height: Math.round(Style.space(88) * 1.5)
++              cache: false
++              visible: status === Image.Ready
++            }
++
++            Text {
++              anchors.centerIn: parent
++              visible: albumArt.status !== Image.Ready
++              text: "󰝚"
++              color: root.detailColor
++              font.family: Style.font.family
++              font.pixelSize: Style.font.displayLarge
++            }
+           }
+ 
+-          Text {
+-            anchors.centerIn: parent
+-            visible: albumArt.status !== Image.Ready
+-            text: "󰝚"
+-            color: root.detailColor
+-            font.family: Style.font.family
+-            font.pixelSize: Style.font.displayLarge
++          Column {
++            spacing: Style.space(4)
++            width: parent.width - Style.space(98)
++
++            Text {
++              textFormat: Text.PlainText
++              text: root.title.slice(0, 4096)
++              color: root.detailColor
++              font.family: Style.font.family
++              font.pixelSize: Style.font.subtitle
++              font.bold: true
++              maximumLineCount: 3
++              elide: Text.ElideRight
++              wrapMode: Text.Wrap
++              width: parent.width
++            }
++
++            Text {
++              textFormat: Text.PlainText
++              text: root.artist.slice(0, 4096)
++              color: root.detailColor
++              opacity: 0.75
++              font.family: Style.font.family
++              font.pixelSize: Style.font.bodySmall
++              maximumLineCount: 3
++              elide: Text.ElideRight
++              wrapMode: Text.Wrap
++              width: parent.width
++              visible: text !== ""
++            }
++
++            Text {
++              textFormat: Text.PlainText
++              text: root.activePlayer && root.activePlayer.trackAlbum ? root.activePlayer.trackAlbum.slice(0, 4096) : ""
++              color: root.detailColor
++              opacity: 0.6
++              font.family: Style.font.family
++              font.pixelSize: Style.font.caption
++              elide: Text.ElideRight
++              width: parent.width
++              visible: text !== ""
++            }
+           }
+         }
+ 
++        Item {
++          width: parent.width
++          height: controlsRow.implicitHeight
++
++          Row {
++            id: controlsRow
++            anchors.horizontalCenter: parent.horizontalCenter
++            spacing: Style.space(6)
++
++            Button {
++              objectName: "previousButton"
++              iconText: Commons.I18n.rightToLeft ? "󰒭" : "󰒮"
++              tooltipText: strings.t("previous")
++              focusable: true
++              foreground: root.detailColor
++              horizontalPadding: Style.spacing.controlPaddingX
++              verticalPadding: Style.spacing.controlPaddingY
++              enabled: Playback.canGoBack(root.activePlayer)
++              opacity: enabled ? 1.0 : 0.4
++              onClicked: root.previousOrRestart()
++            }
++
++            Button {
++              objectName: "playPauseButton"
++              iconText: root.activePlayer && root.activePlayer.isPlaying ? "󰏤" : "󰐊"
++              tooltipText: root.activePlayer && root.activePlayer.isPlaying ? strings.t("pause") : strings.t("play")
++              focusable: true
++              foreground: root.detailColor
++              horizontalPadding: Style.spacing.panelGap
++              verticalPadding: Style.spacing.controlPaddingY
++              iconSize: Style.font.iconLarge
++              enabled: root.activePlayer && (root.activePlayer.canTogglePlaying || (root.activePlayer.isPlaying ? root.activePlayer.canPause : root.activePlayer.canPlay))
++              opacity: enabled ? 1.0 : 0.4
++              onClicked: if (root.mediaService) root.mediaService.runAction("playPause", false, root.mediaService.playerKey(root.activePlayer))
++            }
++
++            Button {
++              objectName: "nextButton"
++              iconText: Commons.I18n.rightToLeft ? "󰒮" : "󰒭"
++              tooltipText: strings.t("next")
++              focusable: true
++              foreground: root.detailColor
++              horizontalPadding: Style.spacing.controlPaddingX
++              verticalPadding: Style.spacing.controlPaddingY
++              enabled: root.activePlayer && root.activePlayer.canGoNext
++              opacity: enabled ? 1.0 : 0.4
++              onClicked: if (root.mediaService) root.mediaService.runAction("next", false, root.mediaService.playerKey(root.activePlayer))
++            }
++          }
++
++          Button {
++            objectName: "ytLikeButton"
++            anchors.right: parent.right
++            anchors.verticalCenter: controlsRow.verticalCenter
++            visible: ytLike.available
++            iconText: ytLike.liked ? "󰔓" : "󰔔"
++            text: !ytLike.statusKnown && ytLike.checking ? ""
++              : (ytLike.liked ? strings.t("liked") : strings.t("like"))
++            fontSize: Style.font.caption
++            selected: ytLike.liked
++            bordered: ytLike.liked
++            tooltipText: ytLike.mutating ? strings.t("updatingLike")
++              : ytLike.errorCode === "not_signed_in" ? strings.t("ytSignInRequired")
++              : !ytLike.statusKnown && ytLike.checking ? strings.t("checkingLike")
++              : ytLike.liked ? strings.t("unlikeTrack")
++              : strings.t("likeTrack")
++            focusable: true
++            foreground: ytLike.liked ? Commons.Color.accent : root.detailColor
++            horizontalPadding: Style.spacing.controlPaddingX
++            verticalPadding: Style.spacing.controlPaddingY
++            enabled: ytLike.available && !ytLike.busy
++            opacity: !enabled ? 0.5 : (!ytLike.statusKnown && ytLike.checking ? 0.65 : 1.0)
++            onClicked: ytLike.toggleLike()
++          }
++        }
++
++        PanelSeparator {
++          visible: root.sourcePlayers.length > 1
++          foreground: root.detailColor
++        }
++
+         Column {
++          id: sourceList
++          visible: root.sourcePlayers.length > 1
++          width: parent.width
+           spacing: Style.space(4)
+-          width: parent.width - Style.space(98)
+ 
+-          Text {
+-            textFormat: Text.PlainText
+-            text: root.title.slice(0, 4096)
+-            color: root.detailColor
+-            font.family: Style.font.family
+-            font.pixelSize: Style.font.subtitle
+-            font.bold: true
+-            maximumLineCount: 3
+-            elide: Text.ElideRight
+-            wrapMode: Text.Wrap
+-            width: parent.width
+-          }
++          Repeater {
++            model: root.sourcePlayers
+ 
+-          Text {
+-            textFormat: Text.PlainText
+-            text: root.artist.slice(0, 4096)
+-            color: root.detailColor
+-            opacity: 0.75
+-            font.family: Style.font.family
+-            font.pixelSize: Style.font.bodySmall
+-            maximumLineCount: 3
+-            elide: Text.ElideRight
+-            wrapMode: Text.Wrap
+-            width: parent.width
+-            visible: text !== ""
+-          }
++            BorderSurface {
++              id: sourceRow
++              required property var modelData
+ 
+-          Text {
+-            textFormat: Text.PlainText
+-            text: root.activePlayer && root.activePlayer.trackAlbum ? root.activePlayer.trackAlbum.slice(0, 4096) : ""
+-            color: root.detailColor
+-            opacity: 0.6
+-            font.family: Style.font.family
+-            font.pixelSize: Style.font.caption
+-            elide: Text.ElideRight
+-            width: parent.width
+-            visible: text !== ""
+-          }
+-        }
+-      }
++              readonly property var player: modelData
++              readonly property bool selected: root.activePlayer && player
++                && root.mediaService.playerKey(root.activePlayer) === root.mediaService.playerKey(player)
++              readonly property string sourceTitle: player ? (player.trackTitle || player.identity || player.desktopEntry || strings.t("mediaSource")) : strings.t("mediaSource")
++              readonly property string sourceDetail: player && player.trackArtist ? player.trackArtist : (player && player.identity ? player.identity : "")
+ 
+-      Row {
+-        anchors.horizontalCenter: parent.horizontalCenter
+-        spacing: Style.space(6)
++              width: sourceList.width
++              height: sourceInner.implicitHeight + Style.space(10)
++              radius: Style.cornerRadius
++              color: selected ? Style.selectedFillFor(root.detailColor, Commons.Color.accent) : "transparent"
++              borderSpec: selected ? Border.controlSpec("normal", root.detailColor, Commons.Color.accent) : Border.none()
+ 
+-        Button {
+-          objectName: "previousButton"
+-          iconText: Commons.I18n.rightToLeft ? "󰒭" : "󰒮"
+-          tooltipText: strings.t("previous")
+-          focusable: true
+-          foreground: root.detailColor
+-          horizontalPadding: Style.spacing.controlPaddingX
+-          verticalPadding: Style.spacing.controlPaddingY
+-          enabled: Playback.canGoBack(root.activePlayer)
+-          opacity: enabled ? 1.0 : 0.4
+-          onClicked: root.previousOrRestart()
+-        }
+-
+-        Button {
+-          objectName: "playPauseButton"
+-          iconText: root.activePlayer && root.activePlayer.isPlaying ? "󰏤" : "󰐊"
+-          tooltipText: root.activePlayer && root.activePlayer.isPlaying ? strings.t("pause") : strings.t("play")
+-          focusable: true
+-          foreground: root.detailColor
+-          horizontalPadding: Style.spacing.panelGap
+-          verticalPadding: Style.spacing.controlPaddingY
+-          iconSize: Style.font.iconLarge
+-          enabled: root.activePlayer && (root.activePlayer.canTogglePlaying || (root.activePlayer.isPlaying ? root.activePlayer.canPause : root.activePlayer.canPlay))
+-          opacity: enabled ? 1.0 : 0.4
+-          onClicked: if (root.mediaService) root.mediaService.runAction("playPause", false, root.mediaService.playerKey(root.activePlayer))
+-        }
+-
+-        Button {
+-          objectName: "nextButton"
+-          iconText: Commons.I18n.rightToLeft ? "󰒮" : "󰒭"
+-          tooltipText: strings.t("next")
+-          focusable: true
+-          foreground: root.detailColor
+-          horizontalPadding: Style.spacing.controlPaddingX
+-          verticalPadding: Style.spacing.controlPaddingY
+-          enabled: root.activePlayer && root.activePlayer.canGoNext
+-          opacity: enabled ? 1.0 : 0.4
+-          onClicked: if (root.mediaService) root.mediaService.runAction("next", false, root.mediaService.playerKey(root.activePlayer))
+-        }
+-      }
+-
+-      PanelSeparator {
+-        visible: root.sourcePlayers.length > 1
+-        foreground: root.detailColor
+-      }
+-
+-      Column {
+-        id: sourceList
+-        visible: root.sourcePlayers.length > 1
+-        width: parent.width
+-        spacing: Style.space(4)
+-
+-        Repeater {
+-          model: root.sourcePlayers
+-
+-          BorderSurface {
+-            id: sourceRow
+-            required property var modelData
+-
+-            readonly property var player: modelData
+-            readonly property bool selected: root.activePlayer && player
+-              && root.mediaService.playerKey(root.activePlayer) === root.mediaService.playerKey(player)
+-            readonly property string sourceTitle: player ? (player.trackTitle || player.identity || player.desktopEntry || strings.t("mediaSource")) : strings.t("mediaSource")
+-            readonly property string sourceDetail: player && player.trackArtist ? player.trackArtist : (player && player.identity ? player.identity : "")
+-
+-            width: sourceList.width
+-            height: sourceInner.implicitHeight + Style.space(10)
+-            radius: Style.cornerRadius
+-            color: selected ? Style.selectedFillFor(root.detailColor, Commons.Color.accent) : "transparent"
+-            borderSpec: selected ? Border.controlSpec("normal", root.detailColor, Commons.Color.accent) : Border.none()
+-
+-            Row {
+-              id: sourceInner
+-              anchors.left: parent.left
+-              anchors.right: parent.right
+-              anchors.verticalCenter: parent.verticalCenter
+-              anchors.leftMargin: sourceRow.borderLeft + Style.space(8)
+-              anchors.rightMargin: sourceRow.borderRight + Style.space(8)
+-              spacing: Style.space(8)
+-
+-              Text {
+-                textFormat: Text.PlainText
+-                text: sourceRow.player && sourceRow.player.isPlaying ? "󰏤" : "󰐊"
+-                color: root.detailColor
+-                font.family: Style.font.family
+-                font.pixelSize: Style.font.body
+-                width: Style.space(18)
+-                horizontalAlignment: Text.AlignHCenter
+-                anchors.verticalCenter: parent.verticalCenter
+-              }
+-
+-              Column {
+-                width: parent.width - Style.space(26)
+-                spacing: Style.space(1)
++              Row {
++                id: sourceInner
++                anchors.left: parent.left
++                anchors.right: parent.right
+                 anchors.verticalCenter: parent.verticalCenter
++                anchors.leftMargin: sourceRow.borderLeft + Style.space(8)
++                anchors.rightMargin: sourceRow.borderRight + Style.space(8)
++                spacing: Style.space(8)
+ 
+                 Text {
+                   textFormat: Text.PlainText
+-                  text: sourceRow.sourceTitle.slice(0, 4096)
++                  text: sourceRow.player && sourceRow.player.isPlaying ? "󰏤" : "󰐊"
+                   color: root.detailColor
+                   font.family: Style.font.family
+-                  font.pixelSize: Style.font.bodySmall
+-                  font.bold: sourceRow.selected
+-                  elide: Text.ElideRight
+-                  width: parent.width
++                  font.pixelSize: Style.font.body
++                  width: Style.space(18)
++                  horizontalAlignment: Text.AlignHCenter
++                  anchors.verticalCenter: parent.verticalCenter
+                 }
+ 
+-                Text {
+-                  textFormat: Text.PlainText
+-                  text: sourceRow.sourceDetail.slice(0, 4096)
+-                  color: root.detailColor
+-                  opacity: 0.65
+-                  font.family: Style.font.family
+-                  font.pixelSize: Style.font.caption
+-                  elide: Text.ElideRight
+-                  width: parent.width
+-                  visible: text !== ""
++                Column {
++                  width: parent.width - Style.space(26)
++                  spacing: Style.space(1)
++                  anchors.verticalCenter: parent.verticalCenter
++
++                  Text {
++                    textFormat: Text.PlainText
++                    text: sourceRow.sourceTitle.slice(0, 4096)
++                    color: root.detailColor
++                    font.family: Style.font.family
++                    font.pixelSize: Style.font.bodySmall
++                    font.bold: sourceRow.selected
++                    elide: Text.ElideRight
++                    width: parent.width
++                  }
++
++                  Text {
++                    textFormat: Text.PlainText
++                    text: sourceRow.sourceDetail.slice(0, 4096)
++                    color: root.detailColor
++                    opacity: 0.65
++                    font.family: Style.font.family
++                    font.pixelSize: Style.font.caption
++                    elide: Text.ElideRight
++                    width: parent.width
++                    visible: text !== ""
++                  }
+                 }
+               }
+-            }
+ 
+-            MouseArea {
+-              anchors.fill: parent
+-              hoverEnabled: true
+-              cursorShape: Qt.PointingHandCursor
+-              onClicked: if (root.mediaService) root.mediaService.selectPlayer(root.mediaService.playerKey(sourceRow.player))
++              MouseArea {
++                anchors.fill: parent
++                hoverEnabled: true
++                cursorShape: Qt.PointingHandCursor
++                onClicked: if (root.mediaService) root.mediaService.selectPlayer(root.mediaService.playerKey(sourceRow.player))
++              }
+             }
+           }
+         }
+diff --git a/i18n/en.json b/i18n/en.json
+index 6c5a8d3..eb6dec7 100644
+--- a/i18n/en.json
++++ b/i18n/en.json
+@@ -8,5 +8,15 @@
+   "pause": "Pause",
+   "play": "Play",
+   "next": "Next track",
+-  "mediaSource": "Media source"
++  "mediaSource": "Media source",
++  "like": "Like",
++  "liked": "Liked",
++  "likeTrack": "Like and save to Liked Music",
++  "unlikeTrack": "Saved to Liked Music (click to remove)",
++  "checkingLike": "Checking Liked Music status...",
++  "updatingLike": "Updating Liked Music...",
++  "ytSignInRequired": "Sign in to YouTube Music in Zen to like tracks",
++  "likeFailed": "Could not update YouTube Music like",
++  "savedToLiked": "Saved to Liked Music: %1",
++  "removedFromLiked": "Removed from Liked Music: %1"
+ }
+diff --git a/tests/run_integration.py b/tests/run_integration.py
+index 35feb87..f0558e1 100644
+--- a/tests/run_integration.py
++++ b/tests/run_integration.py
+@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix='audio control %-tests-') as folder:
+     shutil.copy2(ROOT / 'tests/fixtures/cover.jpg', config / 'cover.jpg')
+     for name in ('Ui', 'Commons'):
+         shutil.copytree(Path('/usr/share/omarchy/shell') / name, config / name)
+-    for name in ('MusicWidget.qml', 'Playback.js', 'Service.qml', 'MediaModel.js'):
++    for name in ('MusicWidget.qml', 'Playback.js', 'Service.qml', 'MediaModel.js',
++                 'YouTubeMusicLike.qml', 'YouTubeMusic.js', 'yt_music_like.py'):
+         shutil.copy2(ROOT / name, config / name)
+     shutil.copytree(ROOT / 'i18n', config / 'i18n')
+     source = (ROOT / 'tests/integration/shell.qml').read_text()

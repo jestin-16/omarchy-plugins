@@ -1,0 +1,5 @@
+{
+  "id": "wfo.media",
+  "upstream": "https://github.com/wfoyt/Omarchy-Audio-Control.git",
+  "base_commit": "4f5cae00b5fedee3da8db57a1bf77a02ddc5f94d"
+}

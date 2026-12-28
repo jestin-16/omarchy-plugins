@@ -97,10 +97,10 @@ index 147147a..ff47acf 100644
  
  // "2 GB", "1.5gb", "500 MB", "750M", or a bare number of GB. Empty clears the
 diff --git a/Panel.qml b/Panel.qml
-index c221d42..9347eb8 100644
+index c221d42..b77eec7 100644
 --- a/Panel.qml
 +++ b/Panel.qml
-@@ -44,6 +44,88 @@ Panel {
+@@ -44,6 +44,89 @@ Panel {
  
    readonly property var active: summary ? summary.active : null
    readonly property string activeName: active ? active.connection : ""
@@ -112,7 +112,9 @@ index c221d42..9347eb8 100644
 +  property var prevCounterSample: null
 +  property var liveRate: ({ rx: 0, tx: 0 })
 +  property bool liveRateReady: false
-+  readonly property bool livePollingNeeded: root.activeIface !== "" && (!root.iconOnly || root.opened || button.tooltipHovered)
++  property bool hoverOpen: false
++  readonly property bool barHoverEligible: button.tooltipHovered && !root.opened && (!root.bar || !root.bar.activePopout)
++  readonly property bool livePollingNeeded: root.activeIface !== "" && (!root.iconOnly || root.opened || button.tooltipHovered || root.hoverOpen)
 +
 +  readonly property var currentRate: {
 +    var fallback = summary && summary.rate ? summary.rate : ({ rx: 0, tx: 0 })
@@ -123,6 +125,8 @@ index c221d42..9347eb8 100644
 +    }
 +  }
 +  readonly property bool stackedMode: !root.vertical && !root.iconOnly && root.activeIface !== "" && root.barSpeedMode === "Both"
++  readonly property bool downloadMode: !root.vertical && !root.iconOnly && root.activeIface !== "" && !root.stackedMode
++  readonly property string rxSingleLabel: root.downloadMode ? Model.formatBarRate(currentRate.rx, Commons.I18n.formatNumber) : ""
 +  readonly property string rxSpeedLabel: root.stackedMode ? Model.formatBarRate(currentRate.rx, Commons.I18n.formatNumber) : ""
 +  readonly property string txSpeedLabel: root.stackedMode ? Model.formatBarRate(currentRate.tx, Commons.I18n.formatNumber) : ""
 +  readonly property string barText: (!root.vertical && !root.stackedMode && !root.iconOnly && root.activeIface !== "")
@@ -131,10 +135,7 @@ index c221d42..9347eb8 100644
 +  readonly property var verticalLines: root.vertical
 +    ? Model.verticalSpeedLines(currentRate.rx, currentRate.tx, barSpeedMode, activeIface !== "", Commons.I18n.formatNumber)
 +    : []
-+  readonly property real minBarWidth: Math.ceil(
-+    speedMetrics.advanceWidth("↓ 999 K/s")
-+    + button.scaledHorizontalMargin * 2
-+  )
++  readonly property real minSpeedValueWidth: Math.ceil(speedMetrics.advanceWidth("999 K/s"))
 +  readonly property real stackedMinWidth: Math.ceil(Math.max(
 +    stackedMetrics.advanceWidth("↓ 999 K/s"),
 +    stackedMetrics.advanceWidth("↑ 999 K/s")
@@ -142,8 +143,8 @@ index c221d42..9347eb8 100644
 +  readonly property real openPanelIndicatorWidth: {
 +    if ((root.iconOnly || root.activeIface === "") && !root.vertical && iconGlyph)
 +      return Math.max(1, Math.round(iconGlyph.tightWidth))
-+    if (root.stackedMode && stackedChip)
-+      return Math.round(stackedChip.width)
++    if (!root.vertical && speedPillFrame)
++      return Math.round(speedPillFrame.width)
 +    return button.labelWidth
 +  }
 +  readonly property real openPanelIndicatorHeight: Math.max(Style.space(10), Math.round(Style.bar.iconSlot * 0.55))
@@ -189,7 +190,7 @@ index c221d42..9347eb8 100644
    // The network the chart and totals follow; "" means all of them, which is
    // also where "This network" falls back to while disconnected.
    readonly property string scopeConnection: scope === "pinned" ? pinnedName
-@@ -279,17 +361,160 @@ Panel {
+@@ -279,17 +362,246 @@ Panel {
      onTriggered: root.refresh()
    }
  
@@ -214,6 +215,7 @@ index c221d42..9347eb8 100644
 +    id: speedMetrics
 +    font.family: button.fontFamily
 +    font.pixelSize: button.fontSize
++    font.weight: Font.Medium
 +  }
 +
 +  FontMetrics {
@@ -223,6 +225,24 @@ index c221d42..9347eb8 100644
 +    font.weight: Font.Medium
 +  }
 +
++  onBarHoverEligibleChanged: {
++    if (barHoverEligible) {
++      hoverDelayTimer.restart()
++    } else {
++      hoverDelayTimer.stop()
++      hoverOpen = false
++    }
++  }
++
++  Timer {
++    id: hoverDelayTimer
++    interval: 160
++    repeat: false
++    onTriggered: {
++      if (root.barHoverEligible) root.hoverOpen = true
++    }
++  }
++
 +  WidgetButton {
      id: button
      anchors.fill: parent
@@ -230,95 +250,155 @@ index c221d42..9347eb8 100644
 -    text: Model.BAR_ICON
 -    tooltipText: root.opened || !root.summary ? ""
 -      : strings.t("tooltip.today").arg(root.bytes(root.todayActive.rx)).arg(root.bytes(root.todayActive.tx))
-+    text: root.vertical || root.stackedMode ? "" : root.barText
-+    labelVisible: !root.vertical && !root.iconOnly && !root.stackedMode && root.activeIface !== ""
++    text: ""
++    labelVisible: false
 +    hasVisualContent: root.vertical ? root.verticalLines.length > 0 : true
 +    fixedWidth: {
 +      if (root.vertical) return -1
 +      if (root.iconOnly || root.activeIface === "") return Style.bar.iconSlot
-+      if (root.stackedMode) return Math.round(stackedChip.width + button.scaledHorizontalMargin * 2)
-+      return Math.max(root.minBarWidth, button.labelWidth + button.scaledHorizontalMargin * 2)
++      return Math.round(speedPillFrame.width + button.scaledHorizontalMargin * 2)
 +    }
 +    fixedHeight: root.vertical ? root.verticalLines.length * Style.bar.iconSlot : -1
-+    horizontalMargin: root.stackedMode ? 7 : 8.5
-+    tooltipText: root.opened || !root.summary || !button.tooltipHovered ? ""
-+      : (root.activeIface !== ""
-+        ? strings.t("tooltip.live").arg(root.rate(root.currentRate.rx)).arg(root.rate(root.currentRate.tx))
-+          .arg(root.bytes(root.todayActive.rx)).arg(root.bytes(root.todayActive.tx))
-+        : strings.t("tooltip.today").arg(root.bytes(root.todayActive.rx)).arg(root.bytes(root.todayActive.tx)))
++    horizontalMargin: 3
++    tooltipText: ""
      onPressed: function(b) {
 -      if (b === Qt.MiddleButton) root.refresh()
++      hoverDelayTimer.stop()
++      root.hoverOpen = false
 +      if (b === Qt.RightButton) root.cycleBarSpeedMode()
 +      else if (b === Qt.MiddleButton) root.refresh()
        else root.toggle()
      }
 +
-+    Column {
-+      id: stackedChip
-+      visible: root.stackedMode
++    // Subtle tinted pill matching the neighbouring RAM pill
++    Rectangle {
++      id: speedPillFrame
++      visible: !root.vertical && !root.iconOnly && root.activeIface !== ""
 +      anchors.centerIn: parent
-+      width: Math.max(root.stackedMinWidth, rxRow.naturalWidth, txRow.naturalWidth)
-+      spacing: 0
++      readonly property real pillPadX: Style.space(root.stackedMode ? 7 : 8)
++      height: Math.min(button.height - Style.space(4), Math.max(Style.space(18), Math.round(button.barSize * 0.78)))
++      width: Math.round((root.stackedMode ? stackedChip.width : downloadPill.width) + pillPadX * 2)
++      radius: Math.round(height / 2)
 +      scale: button.pressScale
++      color: Qt.rgba(button.foreground.r, button.foreground.g, button.foreground.b, button.tooltipHovered ? 0.14 : 0.08)
++      border.width: 1
++      border.color: Qt.rgba(button.foreground.r, button.foreground.g, button.foreground.b, button.tooltipHovered ? 0.24 : 0.13)
 +
-+      readonly property int chipFontSize: Math.max(8, Math.round(button.fontSize * 0.75))
-+      readonly property int rowHeight: chipFontSize + Style.space(1)
-+      readonly property color chipColor: button.active && button.useActiveColor ? button.activeColor : button.foreground
++      Behavior on color {
++        ColorAnimation { duration: Style.duration(120) }
++      }
++      Behavior on border.color {
++        ColorAnimation { duration: Style.duration(120) }
++      }
 +
-+      component SpeedRow: Item {
-+        id: rowItem
-+        required property string arrow
-+        required property string value
-+        required property real arrowOpacity
-+        required property real valueOpacity
-+        readonly property real naturalWidth: arrowLabel.implicitWidth + Style.space(2) + valueLabel.implicitWidth
++      Item {
++        id: downloadPill
++        visible: root.downloadMode
++        anchors.centerIn: parent
++        width: downIcon.width + Style.space(3) + speedValue.width
++        height: parent.height
 +
-+        width: parent.width
-+        height: stackedChip.rowHeight
-+
-+        PlainText {
-+          id: arrowLabel
-+          owner: root
++        OpticalGlyph {
++          id: downIcon
 +          anchors.left: parent.left
 +          anchors.verticalCenter: parent.verticalCenter
-+          text: rowItem.arrow
-+          color: stackedChip.chipColor
-+          opacity: rowItem.arrowOpacity
-+          font.family: button.fontFamily
-+          font.pixelSize: stackedChip.chipFontSize
-+          font.weight: Font.Medium
-+          renderType: Text.NativeRendering
++          width: Math.max(Style.space(11), Style.bar.iconSize)
++          height: parent.height
++          text: "\u{f0045}"
++          fontFamily: button.fontFamily
++          fontSize: button.fontSize
++          paintedSize: Math.max(8, Style.bar.iconSize - Style.space(1))
++          color: Commons.Color.accent
++          opacity: root.currentRate.rx > 0 ? 1.0 : 0.72
 +        }
 +
 +        PlainText {
-+          id: valueLabel
++          id: speedValue
 +          owner: root
 +          anchors.right: parent.right
 +          anchors.verticalCenter: parent.verticalCenter
-+          text: rowItem.value
-+          color: stackedChip.chipColor
-+          opacity: rowItem.valueOpacity
++          anchors.verticalCenterOffset: (speedMetrics.descent - speedMetrics.ascent + speedMetrics.tightBoundingRect("0").height) / 2
++          width: Math.max(implicitWidth, root.minSpeedValueWidth)
++          horizontalAlignment: Text.AlignRight
++          text: root.rxSingleLabel
++          color: button.foreground
++          opacity: root.currentRate.rx > 0 ? 0.98 : 0.78
 +          font.family: button.fontFamily
-+          font.pixelSize: stackedChip.chipFontSize
++          font.pixelSize: button.fontSize
 +          font.weight: Font.Medium
 +          renderType: Text.NativeRendering
 +        }
 +      }
 +
-+      SpeedRow {
-+        id: rxRow
-+        arrow: "↓"
-+        value: root.rxSpeedLabel
-+        arrowOpacity: root.currentRate.rx > 0 ? 0.78 : 0.55
-+        valueOpacity: root.currentRate.rx > 0 ? 0.98 : 0.72
-+      }
++      Column {
++        id: stackedChip
++        visible: root.stackedMode
++        anchors.centerIn: parent
++        width: Math.max(root.stackedMinWidth, rxRow.naturalWidth, txRow.naturalWidth)
++        spacing: 0
 +
-+      SpeedRow {
-+        id: txRow
-+        arrow: "↑"
-+        value: root.txSpeedLabel
-+        arrowOpacity: root.currentRate.tx > 0 ? 0.66 : 0.42
-+        valueOpacity: root.currentRate.tx > 0 ? 0.86 : 0.58
++        readonly property int chipFontSize: Math.max(8, Math.round(button.fontSize * 0.72))
++        readonly property int rowHeight: chipFontSize
++        readonly property color chipColor: button.active && button.useActiveColor ? button.activeColor : button.foreground
++
++        component SpeedRow: Item {
++          id: rowItem
++          required property string arrow
++          required property string value
++          required property color arrowColor
++          required property real arrowOpacity
++          required property real valueOpacity
++          readonly property real naturalWidth: arrowLabel.implicitWidth + Style.space(2) + valueLabel.implicitWidth
++
++          width: parent.width
++          height: stackedChip.rowHeight
++
++          PlainText {
++            id: arrowLabel
++            owner: root
++            anchors.left: parent.left
++            anchors.verticalCenter: parent.verticalCenter
++            text: rowItem.arrow
++            color: rowItem.arrowColor
++            opacity: rowItem.arrowOpacity
++            font.family: button.fontFamily
++            font.pixelSize: stackedChip.chipFontSize
++            font.weight: Font.Medium
++            renderType: Text.NativeRendering
++          }
++
++          PlainText {
++            id: valueLabel
++            owner: root
++            anchors.right: parent.right
++            anchors.verticalCenter: parent.verticalCenter
++            text: rowItem.value
++            color: stackedChip.chipColor
++            opacity: rowItem.valueOpacity
++            font.family: button.fontFamily
++            font.pixelSize: stackedChip.chipFontSize
++            font.weight: Font.Medium
++            renderType: Text.NativeRendering
++          }
++        }
++
++        SpeedRow {
++          id: rxRow
++          arrow: "↓"
++          value: root.rxSpeedLabel
++          arrowColor: Commons.Color.accent
++          arrowOpacity: root.currentRate.rx > 0 ? 0.95 : 0.65
++          valueOpacity: root.currentRate.rx > 0 ? 0.98 : 0.72
++        }
++
++        SpeedRow {
++          id: txRow
++          arrow: "↑"
++          value: root.txSpeedLabel
++          arrowColor: stackedChip.chipColor
++          arrowOpacity: root.currentRate.tx > 0 ? 0.66 : 0.42
++          valueOpacity: root.currentRate.tx > 0 ? 0.86 : 0.58
++        }
 +      }
 +    }
 +
@@ -352,17 +432,29 @@ index c221d42..9347eb8 100644
 +        }
 +      }
 +    }
++  }
++
++  HoverCard {
++    panel: root
++    anchorItem: button
++    bar: root.bar
++    open: root.hoverOpen && !!root.summary
    }
  
    KeyboardPanel {
 diff --git a/i18n/en.json b/i18n/en.json
-index 42f11d6..7751367 100644
+index 42f11d6..045cb2e 100644
 --- a/i18n/en.json
 +++ b/i18n/en.json
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,11 @@
  {
    "tooltip.today": "Today: ↓ %1  ↑ %2",
 +  "tooltip.live": "↓ %1  ↑ %2 · Today: ↓ %3  ↑ %4",
++  "hover.download": "Download",
++  "hover.upload": "Upload",
++  "hover.today": "Today",
++  "hover.month": "This month",
++  "hover.cycle": "This cycle",
    "hero.disconnected": "Not connected",
    "hero.activeConnection": "Active connection",
    "hero.rate": "↓ %1  ↑ %2",

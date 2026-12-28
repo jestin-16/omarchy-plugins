@@ -1,3 +1,18 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 25fddaf..c4c4b2a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -16,8 +16,8 @@ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+ 
+ [profile.release]
+-lto = "thin"
++lto = "fat"
+ codegen-units = 1
+-opt-level = 3
++opt-level = "z"
+ panic = "abort"
+ strip = "symbols"
 diff --git a/bar/BarWidget.qml b/bar/BarWidget.qml
 index b3578ec..c830783 100644
 --- a/bar/BarWidget.qml
@@ -176,17 +191,24 @@ index 9f61d51..f0adb16 100644
  }
  
 diff --git a/manifest.json b/manifest.json
-index 4c03dcd..9b1827a 100644
+index 4c03dcd..026d108 100644
 --- a/manifest.json
 +++ b/manifest.json
-@@ -7,7 +7,6 @@
+@@ -6,11 +6,11 @@
+   "author": "Kennet Postigo",
    "license": "MIT",
    "description": "Per-app screen time in the Omarchy bar. Click the chip, or: omarchy-shell shell toggle postman.omascreentime",
-   "kinds": ["service", "bar-widget"],
+-  "kinds": ["service", "bar-widget"],
 -  "keepLoaded": true,
++  "kinds": ["service", "bar-widget", "panel"],
    "entryPoints": {
      "service": "service/Service.qml",
-     "barWidget": "bar/BarWidget.qml"
+-    "barWidget": "bar/BarWidget.qml"
++    "barWidget": "bar/BarWidget.qml",
++    "panel": "panel/Panel.qml"
+   },
+   "barWidget": {
+     "displayName": "Omascreentime",
 diff --git a/overlay/AppList.qml b/overlay/AppList.qml
 index 3e95c28..320647c 100644
 --- a/overlay/AppList.qml
@@ -776,7 +798,7 @@ index 112df16..015d514 100644
    }
  }
 diff --git a/overlay/Overlay.qml b/overlay/Overlay.qml
-index 5f07e2c..495c85e 100644
+index 5f07e2c..9b5fda4 100644
 --- a/overlay/Overlay.qml
 +++ b/overlay/Overlay.qml
 @@ -4,6 +4,7 @@ import QtQuick
@@ -827,7 +849,13 @@ index 5f07e2c..495c85e 100644
    }
  
    function syncSelection(id) {
-@@ -269,14 +270,17 @@ Item {
+@@ -263,20 +264,22 @@ Item {
+     root.weekHint = ""
+     root.snapshotPath = stateDir() + "/snapshot.json"
+     snapshotFile.reload()
+-    ensureTracker()
+     refreshView()
+   }
  
    function persistSession() {
      root.weekHint = ""
@@ -845,7 +873,7 @@ index 5f07e2c..495c85e 100644
      if (!root.view)
        root.loading = true
      viewProc.command = trackerArgs("view")
-@@ -289,8 +293,7 @@ Item {
+@@ -289,8 +292,7 @@ Item {
    }
  
    Component.onCompleted: {
@@ -855,7 +883,7 @@ index 5f07e2c..495c85e 100644
    }
  
    onOpenedChanged: {
-@@ -300,23 +303,9 @@ Item {
+@@ -300,23 +302,9 @@ Item {
  
    Timer {
      interval: 8000
@@ -881,7 +909,20 @@ index 5f07e2c..495c85e 100644
    }
  
    Process {
-@@ -371,7 +360,8 @@ Item {
+@@ -335,7 +323,11 @@ Item {
+     stdout: SplitParser {
+       onRead: function(line) { root.applyLine(line) }
+     }
+-    onExited: function() { root.loading = false }
++    onExited: function() {
++      root.loading = false
++      if (!root.daemon && !ensureProc.running)
++        root.ensureTracker()
++    }
+   }
+ 
+   Process {
+@@ -371,7 +363,8 @@ Item {
      anchors.topMargin: Style.space(12)
      anchors.left: parent.left
      anchors.right: parent.right
@@ -891,7 +932,7 @@ index 5f07e2c..495c85e 100644
      contentWidth: width
      contentHeight: body.implicitHeight
      clip: true
-@@ -383,19 +373,54 @@ Item {
+@@ -383,19 +376,54 @@ Item {
        width: panelScroll.width
        spacing: Style.space(12)
  
@@ -953,7 +994,7 @@ index 5f07e2c..495c85e 100644
          implicitHeight: visible ? Style.space(132) : 0
          overlay: root
          foreground: root.foreground
-@@ -403,12 +428,8 @@ Item {
+@@ -403,12 +431,8 @@ Item {
  
        Item {
          width: parent.width
@@ -968,7 +1009,7 @@ index 5f07e2c..495c85e 100644
  
          MouseArea {
            anchors.fill: parent
-@@ -422,7 +443,9 @@ Item {
+@@ -422,7 +446,9 @@ Item {
            width: root.ringSize
            height: root.ringSize
            anchors.left: parent.left
@@ -979,7 +1020,7 @@ index 5f07e2c..495c85e 100644
            overlay: root
            foreground: root.foreground
          }
-@@ -432,30 +455,58 @@ Item {
+@@ -432,30 +458,58 @@ Item {
            anchors.left: donut.right
            anchors.leftMargin: Style.space(16)
            anchors.right: parent.right
@@ -1926,8 +1967,30 @@ index 1f1adc6..dc9322d 100644
 +TrendChart 1.0 TrendChart.qml
 +WeekPanel 1.0 WeekPanel.qml
 +WeekStrip 1.0 WeekStrip.qml
+diff --git a/service/Service.qml b/service/Service.qml
+index d403ab9..b4ad75e 100644
+--- a/service/Service.qml
++++ b/service/Service.qml
+@@ -4,7 +4,7 @@ import Quickshell.Io
+ 
+ // Keep the Rust tracker alive even when the bar chip is hidden.
+ // All focus accounting lives in omascreentime-track; this only supervises it.
+-Item {
++Scope {
+   id: root
+ 
+   property var shell: null
+@@ -23,7 +23,7 @@ Item {
+   Component.onCompleted: ensure()
+ 
+   Timer {
+-    interval: 60000
++    interval: 300000
+     running: true
+     repeat: true
+     onTriggered: root.ensure()
 diff --git a/src/daemon.rs b/src/daemon.rs
-index f26651f..f2f7ed1 100644
+index f26651f..a05010e 100644
 --- a/src/daemon.rs
 +++ b/src/daemon.rs
 @@ -2,7 +2,7 @@ use crate::hypr::{self, classify_event, ActiveWindow, EventStream, HyprEvent};
@@ -2012,8 +2075,46 @@ index f26651f..f2f7ed1 100644
      let _ = fs::remove_file(&paths.socket);
      let _ = fs::remove_file(&paths.pid);
      0
+@@ -417,20 +445,25 @@ fn persist(paths: &Paths, tracker: &Tracker) {
+ }
+ 
+ fn poll_once(event_fd: Option<i32>, listen_fd: i32, timeout_ms: i32) -> io::Result<i32> {
+-    let mut fds = Vec::new();
+-    if let Some(fd) = event_fd {
+-        fds.push(libc::pollfd {
+-            fd,
++    let mut fds = [
++        libc::pollfd {
++            fd: listen_fd,
+             events: libc::POLLIN,
+             revents: 0,
+-        });
+-    }
+-    fds.push(libc::pollfd {
+-        fd: listen_fd,
+-        events: libc::POLLIN,
+-        revents: 0,
+-    });
+-    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
++        },
++        libc::pollfd {
++            fd: -1,
++            events: libc::POLLIN,
++            revents: 0,
++        },
++    ];
++    let nfds: libc::nfds_t = if let Some(fd) = event_fd {
++        fds[1].fd = fd;
++        2
++    } else {
++        1
++    };
++    let n = unsafe { libc::poll(fds.as_mut_ptr(), nfds, timeout_ms) };
+     if n < 0 {
+         let err = io::Error::last_os_error();
+         if err.kind() == io::ErrorKind::Interrupted {
 diff --git a/src/main.rs b/src/main.rs
-index 9364f94..08ae16d 100644
+index 9364f94..37301c3 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -206,7 +206,17 @@ fn offline_tracker(opts: &Options) -> Tracker {
@@ -2035,6 +2136,15 @@ index 9364f94..08ae16d 100644
          if snap.get("v").and_then(|v| v.as_u64()) == Some(1) {
              let mut ev = snap;
              if let Some(obj) = ev.as_object_mut() {
+@@ -229,7 +239,7 @@ fn emit_offline(opts: &Options, view: bool) {
+             return;
+         }
+     }
+-    let tracker = offline_tracker(opts);
++    let mut tracker = offline_tracker(opts);
+     let now = now_ms();
+     if view {
+         emit(&tracker.view_event(now, false));
 diff --git a/src/store.rs b/src/store.rs
 index 81d1635..a41f61a 100644
 --- a/src/store.rs
@@ -2050,3 +2160,163 @@ index 81d1635..a41f61a 100644
  pub fn load_history(path: &Path) -> History {
      let text = match fs::read_to_string(path) {
          Ok(t) => t,
+diff --git a/src/tracker.rs b/src/tracker.rs
+index 34f8979..1978291 100644
+--- a/src/tracker.rs
++++ b/src/tracker.rs
+@@ -272,76 +272,89 @@ impl Tracker {
+         })
+     }
+ 
+-    pub fn view_event(&self, now: u64, daemon: bool) -> Value {
++    pub fn view_event(&mut self, now: u64, daemon: bool) -> Value {
+         let today = self.live_today(now);
+-        let mut merged = self.history.days.clone();
+-        merged.insert(self.today_key.clone(), today.clone());
+-        // Full list for the overlay. The donut groups the tail into Other.
+-        let apps = app_list(&today);
+-        let mut week = week_days(&merged, &self.today_key);
+-        let daily_ms = self.goals.daily_min.saturating_mul(60_000);
+-        for day in &mut week {
+-            day.met = self.goals.daily_min == 0 || day.ms >= daily_ms;
+-        }
+-        let insight_rows = insights(&today, &merged, &self.today_key, self.config.goal_ms);
+-        let goals = goals::summarize(
+-            &self.goals,
+-            &merged,
+-            &self.today_key,
+-            &today,
+-            self.config.keep_days,
+-        );
+-        let mut known: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+-        for day in merged.values() {
+-            known.extend(day.apps.keys().cloned());
+-        }
+-        known.extend(self.goals.apps.keys().cloned());
+-        let known_apps: Vec<Value> = known
+-            .into_iter()
+-            .filter(|id| !id.is_empty() && id != "other")
+-            .map(|id| {
+-                json!({
+-                    "id": id,
+-                    "name": display_name(&id),
++        // Temporarily overlay live `today` into `history.days` instead of cloning the full history map.
++        let prev_today = self.history.days.insert(self.today_key.clone(), today.clone());
++        let res = {
++            let merged = &self.history.days;
++            // Full list for the overlay. The donut groups the tail into Other.
++            let apps = app_list(&today);
++            let mut week = week_days(merged, &self.today_key);
++            let daily_ms = self.goals.daily_min.saturating_mul(60_000);
++            for day in &mut week {
++                day.met = self.goals.daily_min == 0 || day.ms >= daily_ms;
++            }
++            let insight_rows = insights(&today, merged, &self.today_key, self.config.goal_ms);
++            let goals = goals::summarize(
++                &self.goals,
++                merged,
++                &self.today_key,
++                &today,
++                self.config.keep_days,
++            );
++            let mut known: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
++            for day in merged.values() {
++                known.extend(day.apps.keys().map(String::as_str));
++            }
++            known.extend(self.goals.apps.keys().map(String::as_str));
++            let known_apps: Vec<Value> = known
++                .into_iter()
++                .filter(|id| !id.is_empty() && *id != "other")
++                .map(|id| {
++                    json!({
++                        "id": id,
++                        "name": display_name(id),
++                    })
+                 })
+-            })
+-            .collect();
+-        let history: Vec<Value> = history_keys(&self.today_key, TREND_DAYS)
+-            .into_iter()
+-            .map(|key| {
+-                let day = merged.get(&key).cloned().unwrap_or_else(Day::new);
+-                let label = weekday_label(&key);
+-                json!({
+-                    "key": key,
+-                    "label": label,
+-                    "isToday": key == self.today_key,
+-                    "isWeekend": label == "Sat" || label == "Sun",
+-                    "total": day.total,
+-                    "apps": day.apps,
++                .collect();
++            let empty_apps: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
++            let history: Vec<Value> = history_keys(&self.today_key, TREND_DAYS)
++                .into_iter()
++                .map(|key| {
++                    let day = merged.get(&key);
++                    let label = weekday_label(&key);
++                    json!({
++                        "key": key,
++                        "label": label,
++                        "isToday": key == self.today_key,
++                        "isWeekend": label == "Sat" || label == "Sun",
++                        "total": day.map(|d| d.total).unwrap_or(0),
++                        "apps": day.map(|d| &d.apps).unwrap_or(&empty_apps),
++                    })
+                 })
++                .collect();
++            json!({
++                "v": 1,
++                "type": "view",
++                "todayKey": self.today_key,
++                "todayMs": today.total,
++                "label": crate::apps::fmt(today.total),
++                "words": crate::apps::fmt_words(today.total),
++                "goalMs": self.config.goal_ms,
++                "activeApp": self.active_app,
++                "activeLabel": display_name(&self.active_app),
++                "tracking": self.should_track(),
++                "idle": self.idle,
++                "locked": self.locked,
++                "daemon": daemon,
++                "apps": apps,
++                "week": week,
++                "insights": insight_rows,
++                "goals": goals,
++                "knownApps": known_apps,
++                "history": history,
+             })
+-            .collect();
+-        json!({
+-            "v": 1,
+-            "type": "view",
+-            "todayKey": self.today_key,
+-            "todayMs": today.total,
+-            "label": crate::apps::fmt(today.total),
+-            "words": crate::apps::fmt_words(today.total),
+-            "goalMs": self.config.goal_ms,
+-            "activeApp": self.active_app,
+-            "activeLabel": display_name(&self.active_app),
+-            "tracking": self.should_track(),
+-            "idle": self.idle,
+-            "locked": self.locked,
+-            "daemon": daemon,
+-            "apps": apps,
+-            "week": week,
+-            "insights": insight_rows,
+-            "goals": goals,
+-            "knownApps": known_apps,
+-            "history": history,
+-        })
++        };
++        match prev_today {
++            Some(prev) => {
++                self.history.days.insert(self.today_key.clone(), prev);
++            }
++            None => {
++                self.history.days.remove(&self.today_key);
++            }
++        }
++        res
+     }
+ }
+ 

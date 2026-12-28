@@ -1,5 +1,5 @@
 {
-  "snapshot_date": "2026-11-26",
+  "snapshot_date": "2026-12-28",
   "custom_plugins": [
     {
       "id": "jestin.agents",
@@ -7,11 +7,30 @@
       "cloned_from": "omarchy.agents"
     },
     {
+      "id": "jestin.bar",
+      "version": "1.0.0",
+      "cloned_from": "omarchy.bar"
+    },
+    {
+      "id": "jestin.bluetooth",
+      "version": "1.0.0",
+      "cloned_from": "omarchy.bluetooth"
+    },
+    {
       "id": "jestin.breathing-borders",
       "version": "1.0.0"
     },
     {
+      "id": "jestin.dock",
+      "version": "1.0.0",
+      "cloned_from": "omarchy.dock"
+    },
+    {
       "id": "jestin.google-lens",
+      "version": "1.0.0"
+    },
+    {
+      "id": "jestin.hotspot",
       "version": "1.0.0"
     },
     {
@@ -21,7 +40,7 @@
     },
     {
       "id": "jestin.media",
-      "version": "1.0.0",
+      "version": "1.3.0",
       "cloned_from": "omarchy.media"
     },
     {
@@ -33,6 +52,19 @@
       "id": "jestin.network",
       "version": "1.0.0",
       "cloned_from": "omarchy.network"
+    },
+    {
+      "id": "jestin.sysmon",
+      "version": "1.1.0"
+    },
+    {
+      "id": "jestin.vitals",
+      "version": "2.0.0"
+    },
+    {
+      "id": "jestin.weather",
+      "version": "1.0.0",
+      "cloned_from": "omarchy.weather"
     },
     {
       "id": "jestin.workspaces",
@@ -66,6 +98,11 @@
       "id": "postman.omascreentime",
       "upstream": "https://github.com/kennetpostigo/omascreentime",
       "base_commit": "f50be305c4aebe879c6b1861842f7acdc186bc94"
+    },
+    {
+      "id": "wfo.media",
+      "upstream": "https://github.com/wfoyt/Omarchy-Audio-Control.git",
+      "base_commit": "4f5cae00b5fedee3da8db57a1bf77a02ddc5f94d"
     }
   ],
   "desktop_tools": [

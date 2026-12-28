@@ -8,13 +8,20 @@ extend Omarchy's Quickshell desktop and require a compatible Omarchy installatio
 | Folder | Purpose |
 | --- | --- |
 | `plugins/jestin.agents` | Agent usage and subscription panel |
+| `plugins/jestin.bar` | Custom status bar with widgets |
+| `plugins/jestin.bluetooth` | Bluetooth device list with fast D-Bus connect/disconnect |
 | `plugins/jestin.breathing-borders` | Breathing opacity for panel borders |
+| `plugins/jestin.dock` | App dock shown on floating workspaces |
 | `plugins/jestin.google-lens` | Google Lens screen snip and floating visual search overlay |
+| `plugins/jestin.hotspot` | Manage Wi-Fi hotspot and tethering from the Omarchy menu |
 | `plugins/jestin.lock` | Custom lock screen with companion and status components |
 | `plugins/jestin.media` | Media service and now-playing widget with synced lyrics |
 | `plugins/jestin.menu` | Compact searchable Omarchy menu |
 | `plugins/jestin.network` | Wi-Fi list and connection state widget |
 | `plugins/jestin.notifications` | Compact notification cards, faster updates, and shorter timeouts |
+| `plugins/jestin.sysmon` | Live RAM bar pill with CPU, RAM, and swap hover card |
+| `plugins/jestin.vitals` | On-demand dashboard for system vitals, MSI cooling, and dev ports |
+| `plugins/jestin.weather` | Weather pill with detail popup |
 | `plugins/jestin.workspaces` | Workspace indicators |
 
 These are personal copies of Omarchy plugins, with their original author and
@@ -61,8 +68,8 @@ shorter animations, immediate replacements, and sender-requested timeouts.
 
 ## Changes to third-party plugins
 
-`patches/` preserves local changes to Lock Screen Explorer, NetCaptain, OmaControl, and
-Omascreentime. Each directory includes:
+`patches/` preserves local changes to Lock Screen Explorer, NetCaptain, OmaControl,
+Omascreentime, and Omarchy Audio Control (`wfo.media`). Each directory includes:
 
 - `upstream.json`: original repository and exact base commit.
 - `changes.patch`: modifications to tracked files.
