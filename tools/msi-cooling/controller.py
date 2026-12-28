@@ -15,6 +15,8 @@ import time
 from typing import NamedTuple
 
 MODES = ('quiet', 'balanced', 'dynamic', 'boost')
+# Keep Cooler Boost out of Fn+F7/cycle so normal cycling uses non-boost presets only.
+CYCLE_MODES = ('quiet', 'balanced', 'dynamic')
 EC = Path('/sys/devices/platform/msi-ec')
 EC_IO = Path('/sys/kernel/debug/ec/ec0/io')
 RAPL = Path('/sys/class/powercap/intel-rapl:0')
@@ -50,6 +52,15 @@ CLOSED_RAPL_W = (12, 16)
 # while staying below the ~3600 RPM firmware plateau and never engaging Cooler Boost.
 DEFAULT_CURVE_TEMPS = (44, 52, 60, 68, 76, 84)
 DEFAULT_CURVE_SPEEDS = (30, 38, 46, 54, 60, 80, 100)
+# Use the same quieter curve for idle and ordinary desktop work on AC. Changing
+# EC bins on each 8–12 W crossing, brief >= 20 W burst, idle dGPU wake, or brief
+# 62–66C blip made normal desktop use loud.
+QUIET_AC_SPEEDS = (30, 32, 34, 40, 52, 76, 100)
+QUIET_AC_STEP_PCT = 2
+QUIET_AC_MAX_W = 20.0
+QUIET_AC_POWER_REENTER_W = 16.0
+QUIET_AC_POWER_HOLD_S = 4
+QUIET_AC_EXIT_TEMP_C = 68
 CURVE_HYSTERESIS_C = 3
 CURVE_LOW_SPAN_C = 8
 TAU_UP_S = 4.5
@@ -58,7 +69,8 @@ TAU_DOWN_FAST_S = 7.0
 TAU_DOWN_FAST_GAP_MIN_C = 6.0
 TAU_DOWN_FAST_GAP_MAX_C = 14.0
 TAU_SOAK_S = 180.0
-# Package power catches sustained heat input when fan cooling holds die temperature down.
+# Package power catches sustained heat input above idle when fan cooling holds die temperature down.
+# Only apply the proxy above SOAK_POWER_BASE_W so idle power never pins soak_temp at 54C.
 SOAK_POWER_BASE_W = 8.0
 SOAK_POWER_BASE_C = 54.0
 SOAK_POWER_GAIN_C_PER_W = 0.45
@@ -68,12 +80,17 @@ SOAK_FAN_MAX_BONUS = 6
 SOAK_WARM_TEMP_C = 58.5
 SOAK_WARM_EXIT_TEMP_C = 55.5
 # AC feedback: still warm at 55.7 on the proxy with the fan at 48%.
-# Keep the exit above the 54-degree idle floor of the package power proxy.
+# Gate the chassis floor on active soak heat so idle/cool AC runs stay quiet.
 CHASSIS_ENTER_C = 55.5
 CHASSIS_EXIT_C = 54.8
 CHASSIS_REFERENCE_C = 56.0
 CHASSIS_REFERENCE_FAN = 56
 CHASSIS_FAN_GAIN = 8.0
+# Keep the moderate-AC chassis floor quiet (~2280–2880 RPM) for everyday
+# 10–17 W work while RAPL trims burst heat; escalate on >= 68C or >= 20 W.
+QUIET_CHASSIS_FAN = 38
+QUIET_CHASSIS_GAIN = 2.0
+QUIET_CHASSIS_MAX_FAN = 48
 TEMP_RATE_TAU_S = 5.0
 SPIKE_JUMP_C = 8.0
 SPIKE_MAX_STEP_C = 2.0
@@ -108,6 +125,8 @@ GPU_CURVE_OFFSET_C = 4
 # The EC GPU sensor sat at 59-62C throughout ordinary use, so 64C catches real dGPU heat.
 GPU_WARM_TEMP_C = 64
 GPU_HOT_TEMP_C = 72
+QUIET_AC_GPU_EXIT_TEMP_C = GPU_WARM_TEMP_C
+QUIET_AC_GPU_REENTER_TEMP_C = GPU_WARM_TEMP_C - 4
 FAN_PLATEAU_PCT = 60
 FAN_PLATEAU_MAX_RPM = 3850
 FAN_FAULT_MIN_TARGET = 45
@@ -209,6 +228,9 @@ class Policy:
 
     def __init__(self, temps=DEFAULT_CURVE_TEMPS, speeds=DEFAULT_CURVE_SPEEDS):
         self.temps, self.speeds = validate_curve(temps, speeds)
+        self.quiet_ac = False
+        self.quiet_gpu_hot = False
+        self.quiet_power_high = False
         self.mode = None
         self.stage = 'normal'
         self.filtered_temp = None
@@ -230,7 +252,14 @@ class Policy:
         self.boost_since = None
         self.last = Decision('balanced', False, 'balanced', 'auto', None, tier='balanced')
 
+    @property
+    def active_speeds(self):
+        return QUIET_AC_SPEEDS if self.quiet_ac else self.speeds
+
     def _reset_dynamic(self):
+        self.quiet_ac = False
+        self.quiet_gpu_hot = False
+        self.quiet_power_high = False
         self.filtered_temp = None
         self.control_temp = None
         self.soak_temp = None
@@ -242,6 +271,9 @@ class Policy:
         self.cool_gate_temp = None
         self.last_step_time = None
         self.since.pop('cool_settle', None)
+        self.since.pop('quiet_forecast', None)
+        self.since.pop('quiet_warm_raw', None)
+        self.since.pop('quiet_high_power', None)
 
     def reset_curve(self, temps, speeds):
         self.temps, self.speeds = validate_curve(temps, speeds)
@@ -253,14 +285,14 @@ class Policy:
             return False
         return now - self.since.setdefault(name, now) >= seconds
 
-    def _update_dynamic_target(self, temperature, now, pkg_power_w=None, on_ac=True):
+    def _update_dynamic_target(self, temperature, now, pkg_power_w=None):
         if self.filtered_temp is None or self.target_pct is None:
             self.filtered_temp = float(temperature)
             self.control_temp = float(temperature)
             self.soak_temp = min(float(temperature), SOAK_FAN_BASE_C - 2.0)
             self.temp_rate = 0.0
             self.last_raw_temp = float(temperature)
-            self.target_pct = interpolate_curve(self.control_temp, self.temps, self.speeds)
+            self.target_pct = interpolate_curve(self.control_temp, self.temps, self.active_speeds)
             self.cool_gate_temp = self.control_temp
             self.last_step_time = now
             return self.target_pct
@@ -302,8 +334,12 @@ class Policy:
             soak_alpha = 1.0 - math.exp(-dt / TAU_SOAK_S)
             soak_input = self.filtered_temp
             self.soak_power_proxy_c = None
-            if pkg_power_w is not None and math.isfinite(pkg_power_w) and pkg_power_w >= 0:
-                self.soak_power_proxy_c = min(92.0, SOAK_POWER_BASE_C + max(0.0, pkg_power_w - SOAK_POWER_BASE_W) * SOAK_POWER_GAIN_C_PER_W)
+            if (pkg_power_w is not None and math.isfinite(pkg_power_w)
+                    and pkg_power_w > SOAK_POWER_BASE_W):
+                self.soak_power_proxy_c = min(
+                    92.0,
+                    SOAK_POWER_BASE_C + (pkg_power_w - SOAK_POWER_BASE_W) * SOAK_POWER_GAIN_C_PER_W,
+                )
                 soak_input = max(soak_input, self.soak_power_proxy_c)
             if self.soak_temp is None:
                 self.soak_temp = min(soak_input, SOAK_FAN_BASE_C - 2.0)
@@ -315,20 +351,38 @@ class Policy:
             lead = min(PREDICTIVE_LEAD_MAX_C, self.temp_rate * PREDICTIVE_LEAD_HORIZON_S)
         self.control_temp = self.filtered_temp + lead
 
+        # A filtered >= 68C temperature, sustained >= 68C raw, or a confirmed rising forecast
+        # takes priority over the quieter curve; brief 62–66C desktop blips stay quiet while
+        # Warm/chassis RAPL limits still trim heat silently.
+        sustained_60_raw = self.held('quiet_forecast', temperature >= DEFAULT_CURVE_TEMPS[2], 4, now)
+        sustained_68_raw = self.held('quiet_warm_raw', temperature >= QUIET_AC_EXIT_TEMP_C, 4, now)
+        if (self.filtered_temp >= QUIET_AC_EXIT_TEMP_C
+                or sustained_68_raw
+                or (self.control_temp >= QUIET_AC_EXIT_TEMP_C and sustained_60_raw)):
+            self.quiet_ac = False
+
         soak_bonus = 0
-        if self.soak_temp is not None and self.soak_temp > SOAK_FAN_BASE_C:
+        if not self.quiet_ac and self.soak_temp is not None and self.soak_temp > SOAK_FAN_BASE_C:
             soak_bonus = min(SOAK_FAN_MAX_BONUS, int(round((self.soak_temp - SOAK_FAN_BASE_C) * SOAK_FAN_GAIN)))
 
-        desired_pct = min(self.speeds[-1], interpolate_curve(self.control_temp, self.temps, self.speeds) + soak_bonus)
-        if on_ac or self.soak_temp >= CHASSIS_ENTER_C or self.chassis_limit:
-            # Let airflow decay with stored heat, even after a fast die cooldown.
-            # The floor cannot reduce the normal curve or its high-temperature bins.
-            floor = round(CHASSIS_REFERENCE_FAN + CHASSIS_FAN_GAIN * (self.soak_temp - CHASSIS_REFERENCE_C))
-            desired_pct = max(desired_pct, min(FAN_PLATEAU_PCT, floor))
-        if desired_pct >= self.target_pct + FAN_STEP_DEADBAND or (
+        desired_pct = min(self.speeds[-1], interpolate_curve(self.control_temp, self.temps, self.active_speeds) + soak_bonus)
+        floor = 0
+        if self.soak_temp is not None and (self.soak_temp >= CHASSIS_ENTER_C or self.chassis_limit):
+            delta = self.soak_temp - CHASSIS_REFERENCE_C
+            if self.quiet_ac:
+                floor = min(QUIET_CHASSIS_MAX_FAN, QUIET_CHASSIS_FAN + round(QUIET_CHASSIS_GAIN * max(0.0, delta)))
+            else:
+                # Retain the previous release slope, battery and high-load floors.
+                floor = min(FAN_PLATEAU_PCT, round(CHASSIS_REFERENCE_FAN + CHASSIS_FAN_GAIN * delta))
+            desired_pct = max(desired_pct, floor)
+        # Small and moderate cool-load swings should glide gently instead of jumping RPM.
+        # Leave higher targets (>= 56%) and all protective floors unrestricted.
+        smooth = (self.quiet_ac and self.target_pct <= DEFAULT_CURVE_SPEEDS[3]
+                  and desired_pct < CHASSIS_REFERENCE_FAN)
+        if (self.quiet_ac and floor > self.target_pct) or desired_pct >= self.target_pct + FAN_STEP_DEADBAND or (
             desired_pct == self.speeds[-1] and self.target_pct < self.speeds[-1]
         ):
-            self.target_pct = desired_pct
+            self.target_pct = min(desired_pct, self.target_pct + QUIET_AC_STEP_PCT) if smooth else desired_pct
             self.cool_gate_temp = self.filtered_temp
             self.since.pop('cool_settle', None)
         elif desired_pct <= self.target_pct - FAN_STEP_DEADBAND or (
@@ -336,18 +390,20 @@ class Policy:
         ):
             hyst_ok = self.filtered_temp <= self.cool_gate_temp - CURVE_HYSTERESIS_C
             settled = self.held('cool_settle', True, COOL_DOWN_HOLD_S, now)
-            if hyst_ok or settled:
-                self.target_pct = desired_pct
-                self.cool_gate_temp = self.filtered_temp
-                self.since.pop('cool_settle', None)
+            if settled or (hyst_ok and not smooth):
+                self.target_pct = max(desired_pct, self.target_pct - QUIET_AC_STEP_PCT) if smooth else desired_pct
+                if self.target_pct == desired_pct:
+                    self.cool_gate_temp = self.filtered_temp
+                    self.since.pop('cool_settle', None)
         else:
             self.since.pop('cool_settle', None)
         return self.target_pct
 
     def step(self, mode, temperature, now, ec_curve=True, fan_rpm=None, gpu_temp=None, on_ac=True, pkg_power_w=None,
-             *, closed_undocked=False, battery_pct=None):
+             *, closed_undocked=False, battery_pct=None, allow_quiet_curve=True):
         if mode not in MODES:
             raise ValueError('Unknown cooling mode')
+        self.quiet_ac = False
         if mode != self.mode:
             self.mode = mode
             self.stage = mode
@@ -412,7 +468,32 @@ class Policy:
                 return self.last
 
         if mode == 'dynamic':
-            target_pct = self._update_dynamic_target(temperature, now, pkg_power_w, on_ac)
+            if gpu_temp is None or gpu_temp <= QUIET_AC_GPU_REENTER_TEMP_C:
+                self.quiet_gpu_hot = False
+            elif gpu_temp >= QUIET_AC_GPU_EXIT_TEMP_C:
+                self.quiet_gpu_hot = True
+
+            power_valid = pkg_power_w is not None and math.isfinite(pkg_power_w) and pkg_power_w >= 0
+            if not power_valid:
+                self.since.pop('quiet_high_power', None)
+                self.quiet_power_high = False
+            elif self.held('quiet_high_power', pkg_power_w >= QUIET_AC_MAX_W, QUIET_AC_POWER_HOLD_S, now):
+                self.quiet_power_high = True
+            elif self.quiet_power_high and pkg_power_w < QUIET_AC_POWER_REENTER_W:
+                self.quiet_power_high = False
+
+            # Keep the same filter, soak history and settle hold across load changes.
+            self.quiet_ac = (
+                allow_quiet_curve and ec_curve and on_ac and not closed_undocked
+                and not self.quiet_gpu_hot
+                and temperature < WARM_RAW_GUARD_TEMP_C
+                and (self.filtered_temp if self.filtered_temp is not None else temperature) < QUIET_AC_EXIT_TEMP_C
+                and fan_rpm != 0
+                and power_valid and not self.quiet_power_high
+                and not (self.reduce_power or self.turbo_cap)
+                and self.temps == DEFAULT_CURVE_TEMPS and self.speeds == DEFAULT_CURVE_SPEEDS
+            )
+            target_pct = self._update_dynamic_target(temperature, now, pkg_power_w)
             filtered = self.filtered_temp if self.filtered_temp is not None else float(temperature)
             control = self.control_temp if self.control_temp is not None else filtered
             warm_enter = WARM_RAPL_TEMP_C if on_ac else WARM_RAPL_BAT_TEMP_C
@@ -593,7 +674,10 @@ def next_configuration(value, command):
     if command == 'toggle':
         selected = value['return_mode'] if current == 'boost' else 'boost'
     elif command == 'cycle':
-        selected = MODES[(MODES.index(current) + 1) % len(MODES)]
+        if current in CYCLE_MODES:
+            selected = CYCLE_MODES[(CYCLE_MODES.index(current) + 1) % len(CYCLE_MODES)]
+        else:
+            selected = 'dynamic'
     elif command in MODES:
         selected = command
     else:
@@ -1418,6 +1502,7 @@ def daemon():
                         ec_curve=ec_curve, fan_rpm=current_rpm,
                         gpu_temp=gpu_temp, on_ac=ac_online, pkg_power_w=pkg_power_w,
                         closed_undocked=guarded, battery_pct=pct,
+                        allow_quiet_curve=closed is False and curve_stat is None,
                     )
                     fast_poll = guarded or policy.emergency or policy.turbo_cap or (
                         mode == 'dynamic' and temp is not None and (
@@ -1452,7 +1537,7 @@ def daemon():
                         curve_active=ec_curve and target_fan_mode == 'advanced',
                         ec_probe_reason=ec_probe.get('reason'),
                         curve_temps=list(curve_temps),
-                        curve_speeds=list(curve_speeds),
+                        curve_speeds=list(policy.active_speeds),
                         cpu_freq_mhz=cpu_freq_mhz(),
                         pkg_power_w=pkg_power_w,
                     )
@@ -1469,12 +1554,12 @@ def daemon():
                         current_fan_mode = read_control('fan_mode')
                         if ec_curve and target_fan_mode == 'advanced' and decision.target_fan is not None:
                             backup_ec_curve(ec_probe['has_gpu_curve'])
-                            active_speeds = tuple(max(s, decision.target_fan) for s in curve_speeds)
-                            desired_curve = (curve_temps, active_speeds, ec_probe['has_gpu_curve'])
+                            programmed_speeds = tuple(max(s, decision.target_fan) for s in policy.active_speeds)
+                            desired_curve = (curve_temps, programmed_speeds, ec_probe['has_gpu_curve'])
                             if (desired_curve != last_ec_curve
                                     or current_fan_mode != 'advanced'
                                     or now - last_curve_verify >= CURVE_VERIFY_INTERVAL_S):
-                                apply_ec_curve(curve_temps, curve_speeds, decision.target_fan,
+                                apply_ec_curve(curve_temps, policy.active_speeds, decision.target_fan,
                                                ec_probe['has_gpu_curve'])
                                 last_ec_curve = desired_curve
                                 last_curve_verify = now

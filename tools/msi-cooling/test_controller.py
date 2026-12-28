@@ -287,6 +287,232 @@ class CoolingTests(unittest.TestCase):
         self.assertGreater(d_soaked.target_fan, d_start.target_fan)
         self.assertEqual(d_soaked.tier, 'warm')
 
+    def test_quieter_ac_curve_keeps_settle_hold(self):
+        p = c.Policy()
+        self.assertEqual(p.step('dynamic', 44, 0).target_fan, 38)
+        for t in (5, 10, 15):
+            self.assertEqual(p.step('dynamic', 44, t, pkg_power_w=3).target_fan, 38)
+        self.assertEqual(p.step('dynamic', 44, 20, pkg_power_w=8).target_fan, 36)
+        self.assertEqual(p.step('dynamic', 44, 25, pkg_power_w=8).target_fan, 34)
+        d = p.step('dynamic', 44, 30, pkg_power_w=8)
+        self.assertEqual((d.target_fan, d.boost, d.rapl_w), (32, False, (26, 34)))
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        self.assertEqual(p.step('dynamic', 44, 35, pkg_power_w=8.1).target_fan, 32)
+        self.assertIsNotNone(p.soak_power_proxy_c)
+        self.assertGreater(p.soak_temp, 44)
+        self.assertEqual(p.step('dynamic', 44, 40, pkg_power_w=11.9).target_fan, 32)
+        self.assertEqual(p.step('dynamic', 44, 45, pkg_power_w=8.1).target_fan, 32)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+
+    def test_idle_power_bursts_do_not_toggle_ec_bins(self):
+        p = c.Policy()
+        for i, watts in enumerate([3, 8.2, 4.2, 9.5, 5.2, 4.1, 4.7, 7.5, 10.3, 3.4] * 3):
+            d = p.step('dynamic', 44, i * 5, pkg_power_w=watts)
+            self.assertEqual((d.target_fan, p.active_speeds[1], d.boost), (32, 32, False))
+        self.assertEqual(p.step('dynamic', 44, 150, pkg_power_w=12).target_fan, 32)
+        # Single-tick >= 20 W spike stays on the quieter AC curve; sustained load exits.
+        self.assertEqual(p.step('dynamic', 44, 155, pkg_power_w=20).target_fan, 32)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        self.assertEqual(p.step('dynamic', 44, 157, pkg_power_w=25).target_fan, 32)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        self.assertEqual(p.step('dynamic', 44, 159, pkg_power_w=20).target_fan, 38)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        # Hysteresis holds the standard curve until package power drops below 16 W.
+        self.assertEqual(p.step('dynamic', 44, 164, pkg_power_w=18).target_fan, 38)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        self.assertEqual(p.step('dynamic', 44, 169, pkg_power_w=15.9).target_fan, 38)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+
+    def test_short_high_power_burst_does_not_toggle_curve(self):
+        p = c.Policy()
+        p.step('dynamic', 56, 0, pkg_power_w=12.0)
+        for t, temp, watts in ((5, 71, 33.3), (7, 67, 27.1), (9, 58, 12.0)):
+            p.step('dynamic', temp, t, pkg_power_w=watts)
+            self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+
+    def test_idle_gpu_stays_quiet_and_hot_gpu_has_hysteresis(self):
+        p = c.Policy()
+        for t, gpu in ((0, 49), (5, 57), (10, 63)):
+            p.step('dynamic', 56, t, pkg_power_w=12.0, gpu_temp=gpu)
+            self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        d_hot = p.step('dynamic', 56, 15, pkg_power_w=12.0, gpu_temp=64)
+        self.assertEqual((p.active_speeds, d_hot.tier), (c.DEFAULT_CURVE_SPEEDS, 'warm'))
+        p.step('dynamic', 56, 20, pkg_power_w=12.0, gpu_temp=61)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        p.step('dynamic', 56, 25, pkg_power_w=12.0, gpu_temp=60)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        p.step('dynamic', 56, 30, pkg_power_w=12.0, gpu_temp=64)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        p.step('dynamic', 56, 35, pkg_power_w=12.0, gpu_temp=None)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+
+    def test_idle_target_ignores_short_dip_and_limits_rebound(self):
+        p = c.Policy()
+        p.step('dynamic', 48, 0, pkg_power_w=21)
+        p.step('dynamic', 48, 4, pkg_power_w=21)
+        for t, temp, watts in [(9, 38, 2.2), (14, 48, 2.5), (19, 49, 8.2)]:
+            d = p.step('dynamic', temp, t, pkg_power_w=watts)
+            self.assertEqual(d.target_fan, 42)
+        p = c.Policy()
+        p.step('dynamic', 44, 0, pkg_power_w=3)
+        self.assertEqual(p.step('dynamic', 50, 5, pkg_power_w=5).target_fan, 32)
+        hot = p.step('dynamic', 95, 10, pkg_power_w=4)
+        self.assertEqual((hot.tier, hot.target_fan, hot.boost), ('emergency', 100, False))
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+
+    def test_idle_return_from_52c_and_reheating(self):
+        p = c.Policy()
+        self.assertEqual(p.step('dynamic', 52, 0, pkg_power_w=13).target_fan, 34)
+        targets = [p.step('dynamic', 40, t, pkg_power_w=3).target_fan for t in range(5, 70, 5)]
+        self.assertEqual(targets[:5], [34, 34, 34, 34, 32])
+        self.assertTrue(all(0 <= a - b <= 2 for a, b in zip(targets, targets[1:])))
+        self.assertLessEqual(targets[-1], 32)
+        # Brief 62–68C blips must not flip off the quieter AC curve or reprogram EC bins.
+        p.step('dynamic', 65, 70, pkg_power_w=3)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        # Sustained 68C heat does take over with the standard curve and strong chassis floor.
+        for t in (75, 80, 85, 90, 95):
+            p.step('dynamic', 68, t, pkg_power_w=3)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        p.soak_temp = 56.5
+        d_hot = p.step('dynamic', 68, 100, pkg_power_w=3)
+        self.assertTrue(p.chassis_limit)
+        self.assertGreaterEqual(d_hot.target_fan, 60)
+        self.assertFalse(d_hot.boost)
+        # Once CPU cools to 44C / 3W, it returns to the quieter AC curve (40% while filtered temp decays).
+        d_cool = p.step('dynamic', 44, 105, pkg_power_w=3)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        self.assertEqual(d_cool.target_fan, 40)
+        self.assertFalse(d_cool.boost)
+
+    def test_desktop_ac_curve_keeps_cpu_performance_and_heat_tracking(self):
+        for temp, expected in ((44, 32), (52, 34), (54, 36), (56, 37), (58, 38), (60, 40)):
+            with self.subTest(temp=temp):
+                p = c.Policy()
+                p.step('dynamic', temp, 0, pkg_power_w=14)
+                d = p.step('dynamic', temp, 5, pkg_power_w=14)
+                self.assertEqual((d.target_fan, d.boost), (expected, False))
+                self.assertEqual((d.profile, d.epp, d.max_perf_pct, d.no_turbo),
+                                 ('balanced', 'balance_power', 90, False))
+                self.assertEqual((d.rapl_w, d.rapl_tau_s), ((26, 34), 5.0))
+                self.assertAlmostEqual(p.soak_power_proxy_c, 56.7)
+
+    def test_moderate_ac_chassis_floor_and_full_cooling(self):
+        p = c.Policy()
+        self.assertEqual(p.step('dynamic', 54, 0, pkg_power_w=14).target_fan, 36)
+        t = 0
+        # Climbing onto the quiet chassis floor glides smoothly at <= 2 points per sample.
+        p.soak_temp = 55.5
+        d = p.step('dynamic', 54, t := t + 5, pkg_power_w=14)
+        self.assertEqual(d.target_fan, 38)
+        for soak, target in ((55.5, 38), (56, 38), (56.5, 39), (57, 40), (58, 42), (60, 46), (62, 48)):
+            with self.subTest(soak=soak):
+                for _ in range(4):
+                    p.soak_temp = soak
+                    d = p.step('dynamic', 54, t := t + 5, pkg_power_w=14)
+                self.assertTrue(p.chassis_limit)
+                self.assertEqual((d.tier, d.target_fan, d.boost), ('warm', target, False))
+                self.assertEqual((d.rapl_w, d.rapl_tau_s, d.max_perf_pct, d.no_turbo),
+                                 ((17, 23), 3.0, 74, False))
+        # Releasing from 55.5 -> 54.9 stays flat on the quiet floor instead of jumping up.
+        p.soak_temp = 55.5
+        p.target_pct = 38
+        p.step('dynamic', 54, t := t + 5, pkg_power_w=14)
+        p.soak_temp = 54.9
+        d_rel = p.step('dynamic', 54, t := t + 5, pkg_power_w=14)
+        self.assertTrue(p.chassis_limit)
+        self.assertEqual(d_rel.target_fan, 38)
+        p.soak_temp = 54.8
+        p.step('dynamic', 54, t, pkg_power_w=14)
+        self.assertFalse(p.chassis_limit)
+
+    def test_single_62c_spike_while_warm_keeps_quiet_ac_curve(self):
+        p = c.Policy()
+        p.step('dynamic', 56, 0, pkg_power_w=12.3)
+        p.soak_temp = 56.3
+        for t in (5, 10, 15):
+            d = p.step('dynamic', 56, t, pkg_power_w=12.3)
+        self.assertEqual((p.active_speeds, d.target_fan), (c.QUIET_AC_SPEEDS, 39))
+        # Single-tick 65C spike must not switch curve bins or jump the floor to 59%.
+        d_spk = p.step('dynamic', 65, 20, pkg_power_w=9.5)
+        self.assertEqual(p.active_speeds, c.QUIET_AC_SPEEDS)
+        self.assertLessEqual(d_spk.target_fan, 41)
+        self.assertFalse(d_spk.boost)
+        # Raw >= 74C still escalates immediately to the standard curve.
+        d_raw = p.step('dynamic', 74, 25, pkg_power_w=12.3)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        self.assertGreaterEqual(d_raw.target_fan, 58)
+
+    def test_high_load_gpu_and_battery_keep_stronger_chassis_floor(self):
+        for options in (dict(pkg_power_w=20), dict(gpu_temp=c.QUIET_AC_GPU_EXIT_TEMP_C), dict(on_ac=False),
+                        dict(closed_undocked=True), dict(allow_quiet_curve=False)):
+            with self.subTest(options=options):
+                p = c.Policy()
+                p.step('dynamic', 54, 0, pkg_power_w=12)
+                p.soak_temp = 56.5
+                d = p.step('dynamic', 54, 0, **{'pkg_power_w': 14, **options})
+                if options.get('pkg_power_w') == 20:
+                    d = p.step('dynamic', 54, c.QUIET_AC_POWER_HOLD_S, **{'pkg_power_w': 14, **options})
+                self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+                self.assertEqual((d.target_fan, d.boost), (60, False))
+
+    def test_forecast_and_stall_override_quieter_ac(self):
+        p = c.Policy()
+        p.step('dynamic', 60, 0, pkg_power_w=14, fan_rpm=2200)
+        p.step('dynamic', 67, 5, pkg_power_w=14, fan_rpm=2200)
+        p.step('dynamic', 67, 10, pkg_power_w=14, fan_rpm=2200)
+        self.assertGreaterEqual(p.control_temp, c.QUIET_AC_EXIT_TEMP_C)
+        self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+        p = c.Policy()
+        p.step('dynamic', 54, 0, pkg_power_w=14, fan_rpm=2200)
+        d = p.step('dynamic', 54, 5, pkg_power_w=14, fan_rpm=0)
+        self.assertGreaterEqual(d.target_fan, 45)
+        p.step('dynamic', 54, 10, pkg_power_w=14, fan_rpm=0)
+        d = p.step('dynamic', 54, 22, pkg_power_w=14, fan_rpm=0)
+        self.assertEqual((d.tier, d.target_fan, d.boost), ('emergency', 100, False))
+
+    def test_quiet_curve_exclusions(self):
+        for options in (dict(on_ac=False, battery_pct=15), dict(closed_undocked=True),
+                        dict(gpu_temp=c.QUIET_AC_GPU_EXIT_TEMP_C), dict(pkg_power_w=None),
+                        dict(pkg_power_w=float('nan')), dict(allow_quiet_curve=False), dict(fan_rpm=0)):
+            with self.subTest(options=options):
+                p = c.Policy()
+                p.step('dynamic', 44, 0, pkg_power_w=3)
+                d = p.step('dynamic', 44, 5, **{'pkg_power_w': 3, **options})
+                self.assertEqual(p.active_speeds, c.DEFAULT_CURVE_SPEEDS)
+                self.assertGreaterEqual(d.target_fan, 38)
+                self.assertFalse(d.boost)
+        custom = c.Policy(speeds=(35, 41, 47, 54, 60, 80, 100))
+        self.assertEqual(custom.step('dynamic', 44, 0, pkg_power_w=3).target_fan, 41)
+        for temp, target in zip(c.DEFAULT_CURVE_TEMPS[3:], c.DEFAULT_CURVE_SPEEDS[4:]):
+            self.assertEqual(c.Policy().step('dynamic', temp, 0, pkg_power_w=3).target_fan, target)
+
+    def test_idle_ac_releases_chassis_floor_without_54c_pin(self):
+        p = c.Policy()
+        p.step('dynamic', 42, 0, ec_curve=True, on_ac=True, pkg_power_w=2.5)
+        # Seed a warm chassis state like after a real workload ends.
+        for t in (2, 4, 6, 8, 10, 12, 14):
+            p.soak_temp = 56.0
+            d_warm = p.step('dynamic', 42, t, ec_curve=True, on_ac=True, pkg_power_w=2.5)
+        self.assertIsNone(p.soak_power_proxy_c)
+        self.assertTrue(p.chassis_limit)
+        self.assertEqual(d_warm.target_fan, 38)
+        # Once idle at 42C / 2.5W, soak_temp must decay well below 54C and fan must drop to quiet curve.
+        for t in range(16, 196, 2):
+            d_idle = p.step('dynamic', 42, t, ec_curve=True, on_ac=True, pkg_power_w=2.5)
+        self.assertIsNone(p.soak_power_proxy_c)
+        self.assertLess(p.soak_temp, 50.0)
+        self.assertFalse(p.chassis_limit)
+        self.assertLessEqual(d_idle.target_fan, 32)
+
+        # Sustained load above 8W still engages the package-power soak proxy and quiet chassis cooling.
+        for t in range(196, 910, 10):
+            d_load = p.step('dynamic', 54, t, ec_curve=True, on_ac=True, pkg_power_w=12.2)
+        self.assertIsNotNone(p.soak_power_proxy_c)
+        self.assertGreaterEqual(p.soak_power_proxy_c, 55.8)
+        self.assertTrue(p.chassis_limit)
+        self.assertEqual(d_load.target_fan, 38)
+
     def test_predictive_lead_and_pstate_ladder(self):
         p = c.Policy()
         d0 = p.step('dynamic', 55, 0, ec_curve=True, on_ac=True)
@@ -466,9 +692,12 @@ class CoolingTests(unittest.TestCase):
 
     def test_cycle_and_reject_arbitrary_command(self):
         value = {'mode': 'quiet', 'return_mode': 'dynamic'}
-        for expected in ['balanced', 'dynamic', 'boost', 'quiet']:
+        for expected in ['balanced', 'dynamic', 'quiet', 'balanced']:
             value = c.next_configuration(value, 'cycle')
             self.assertEqual(value['mode'], expected)
+        # Cycling while manually in Boost returns to Dynamic instead of re-entering Boost.
+        value = c.next_configuration({'mode': 'boost', 'return_mode': 'quiet'}, 'cycle')
+        self.assertEqual(value['mode'], 'dynamic')
         with self.assertRaises(ValueError):
             c.next_configuration(value, '/bin/sh')
 
@@ -539,12 +768,13 @@ class CoolingTests(unittest.TestCase):
                 RAPL=rapl, RAPL_BACKUP=state / 'rapl-backup.json',
                 PSTATE=pstate, CPUFREQ=cpufreq, PSTATE_BACKUP=state / 'pstate-backup.json',
                 CONFIG=config, STATUS=status, EC_CURVE_BACKUP=backup, CURVE_CONFIG=curve_cfg,
-                temperature=lambda: 68, gpu_temperature=lambda: None, rpm=lambda: 3600,
+                temperature=lambda: 44 if (base / 'idle').exists() else 68,
+                gpu_temperature=lambda: None, rpm=lambda: 3600,
                 lid_closed=lambda: (base / 'closed').exists(), battery_percent=lambda: 50,
                 external_display=lambda: False, discharging=lambda: True,
                 request_lid_suspend=lambda: 'inhibited', LID_SLEEP_DELAY_S=0.05,
                 on_ac_power=lambda: not (base / 'unplugged').exists(), cpu_freq_mhz=lambda: 3100,
-                package_energy_uj=lambda: None,
+                package_energy_uj=lambda: None, compute_pkg_power_w=lambda *args: 3.0,
                 profile_get=lambda: profile.read_text(),
                 profile_set=lambda value: profile.write_text(value),
             )
@@ -601,6 +831,16 @@ class CoolingTests(unittest.TestCase):
                     self.assertEqual((ec / 'fan_mode').read_text().strip(), 'silent')
                     self.assertEqual(profile.read_text(), 'power-saver')
                     self.assertEqual((pstate / 'no_turbo').read_text().strip(), '1')
+
+                    (base / 'idle').touch()
+                    c.save(config, {'mode': 'dynamic', 'return_mode': 'dynamic'})
+                    idle = wait_for(lambda v: v.get('target_fan') == 32)
+                    self.assertEqual(idle['curve_speeds'], [30, 32, 34, 40, 52, 76, 100])
+                    img = ec_io.read_bytes()
+                    for addr in (c.EC_CPU_CURVE_SPEEDS_ADDR, c.EC_GPU_CURVE_SPEEDS_ADDR):
+                        self.assertEqual(list(img[addr:addr + 7]), [32, 32, 34, 40, 52, 76, 100])
+                    c.save(curve_cfg, {'temps': c.DEFAULT_CURVE_TEMPS, 'speeds': c.DEFAULT_CURVE_SPEEDS})
+                    wait_for(lambda v: v.get('target_fan') == 38)
 
                     c.save(config, {'mode': 'boost', 'return_mode': 'quiet'})
                     wait_for(lambda v: v.get('mode') == 'boost' and v.get('boost') is True)

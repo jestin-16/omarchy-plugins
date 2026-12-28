@@ -24,27 +24,53 @@ available, it continuously interpolates a smooth fan speed target across these
 curve anchors (from `30%` at `<= 36°C` to `100%` at `>= 84°C`) and programs the
 EC in `fan_mode = advanced`:
 
-| Temperature | Target fan speed |
-| --- | --- |
-| <= 36°C | 30% |
-| 44°C | 38% |
-| 52°C | 46% |
-| 60°C | 54% |
-| 68°C | 60% |
-| 76°C | 80% (EC safety bin) |
-| >= 84°C | 100% (EC safety bin) |
+| Temperature | Open-lid AC, moderate load (dGPU suspended or < 64°C) | Standard |
+| --- | --- | --- |
+| <= 36°C | 30% | 30% |
+| 44°C | 32% | 38% |
+| 52°C | 34% | 46% |
+| 60°C | 40% | 54% |
+| 68°C | 52% | 60% |
+| 76°C | 76% | 80% |
+| >= 84°C | 100% | 100% |
+
+The quieter built-in AC curve covers idle and ordinary CPU work. It requests
+36% at 54°C, 37% at 56°C, 38% at 58°C and 40% at 60°C before the quiet chassis
+floor or predictive lead, and skips the extra soak bonus so fans stay calm when
+heat soak climbs during normal multitasking. It applies to both the software
+target and EC tables. Power readings above 8 W still feed the heat estimate
+immediately. Crossing 8 or 12 W alone does not switch curves.
+
+The standard curve takes over at sustained `>= 20 W` package power for 4 s
+(returning below `16 W`), `68°C` filtered temperature, sustained `>= 68°C` raw
+for 4 s, a confirmed rising forecast `>= 68°C` (sustained `>= 60°C` raw for
+4 s), `74°C` raw temperature, active GPU temperature `>= 64°C` (returning when
+suspended or `<= 60°C`), a closed or unknown lid, missing power readings, zero
+fan RPM, battery operation or Hot/Throttle. Brief 62–73°C desktop bursts and
+short `< 4 s` power spikes stay on the quieter curve while Warm (`62°C`) and
+chassis (`55.5°C` soak) CPU power limits still trim heat silently.
+Custom curve files remain authoritative. Emergency control overrides both
+curves. CPU power limits, turbo settings and performance caps are unchanged.
+On the quieter curve, adjustments are limited to two points per sample when
+the current target is at most 54% and demand is below 56%. In that range
+a decrease requires 15 seconds of lower demand even after a 3°C dip.
+Further downward steps can follow while demand stays lower.
+`msi-cooling curve` shows the selected curve, and `msi-cooling status`
+shows the target and measured RPM.
 
 Because the GF63 Thin 11UC's metal chassis conducts CPU/GPU warmth to the palm
 rest and keyboard deck, the curve ramps `30–60%` across `36–68°C` (reaching the
 ~3600 RPM non-boost ceiling smoothly at `68°C`) and retains the `80%` and `100%`
 EC safety bins above. `soak_temperature` is a chassis-heat proxy, not a skin-temperature sensor: this
 model exposes CPU/GPU and component sensors, but no keyboard-deck or palm-rest
-sensor. It is a 3-minute EMA of the higher of filtered CPU/GPU heat and a RAPL
-power-derived equivalent (`54°C + 0.45°C/W × max(0, package power − 8W)`, capped
-at 92°C). That lets sustained package heat build a fan bonus and Warm tier even
-when fan cooling keeps die temperature down; if RAPL power is unavailable, the
-proxy falls back to filtered CPU/GPU heat. It adds up to `+6%` fan speed above
-`56°C`. An asymmetric
+sensor. It is a 3-minute EMA of filtered CPU/GPU heat, raised by a RAPL
+power-derived equivalent (`54°C + 0.45°C/W × (package power − 8W)`, capped
+at 92°C) only when package power exceeds `8W`. At idle (`<= 8W`), the power
+proxy stays inactive so `soak_temperature` decays naturally toward the cool
+CPU temperature instead of pinning at `54°C`. That lets sustained package heat
+build a fan bonus and Warm tier even when fan cooling keeps die temperature
+down; if RAPL power is unavailable, the proxy falls back to filtered CPU/GPU
+heat. It adds up to `+6%` fan speed above `56°C`. An asymmetric
 thermal filter (`4.5s` ramp-up / adaptive `14s` → `7s` cool-down on sharp
 load drops) with bounded spike damping from idle ignores brief single-core
 bursts while tracking sustained loads immediately, and a predictive `dT/dt`
@@ -62,10 +88,17 @@ and 2,874 RPM. The previous 57.5°C trigger had stayed inactive. The
 laptop exposes no surface sensor, so these values are comfort references
 for the internal heat estimate.
 
-In Dynamic on AC the minimum fan target follows the soak estimate. It
-requests 40% at 54°C, 48% at 55°C, 52% at 55.5°C, 56% at 56°C and
-60% at 56.5°C and above, subject to the normal deadband and settling
-delay. Higher curve targets still win. At 55.5°C soak, Warm uses
+In Dynamic the chassis fan floor engages at 55.5°C soak and releases at
+54.8°C. At moderate AC loads it starts at 38% (~2,280 RPM), holds 38% through
+56°C (including the cool-down window above 54.8°C so there is no step jump),
+then rises gently to 39% at 56.5°C, 40% at 57°C, 42% at 58°C, 46% at 60°C and
+caps at 48% (~2,880 RPM) from 61°C soak while below 68°C and 20 W. Because the
+fan runs much quieter under moderate sustained load, the metal deck can feel
+warmer while `17 W / 23 W` (`74%` CPU cap) limits burst heat. With the
+standard curve, the stronger floor remains 52% at 55.5°C, 56% at 56°C and 60%
+at 56.5°C or above. Higher temperature targets always win. The usual settling
+and deadband rules apply to decreases.
+At 55.5°C soak, Warm uses
 17 W / 23 W with a 3 s window and a 74% CPU cap. At or below 54.8°C
 soak it releases that extra limit. The usual Warm exit
 rules still apply. The status line shows `chassis cooling` and the JSON
@@ -171,16 +204,17 @@ the new key capability. Super+F7 works without that hardware mapping.
 
 | Shortcut | Action |
 | --- | --- |
-| Fn+F7 or Super+F7 | Cycle Quiet → Balanced → Dynamic → Boost → Quiet |
+| Fn+F7 or Super+F7 | Cycle Quiet → Balanced → Dynamic → Quiet (never enables Cooler Boost) |
 | Super+Shift+F7 | Same cycle |
 | Super+Ctrl+F7 | Select Dynamic |
 | Super+Alt+F7 | Show applied mode, target fan %, EC %, RPM, and temperature |
 
-`msi-cooling quiet`, `balanced`, `dynamic`, and `boost` select modes directly.
+`msi-cooling quiet`, `balanced`, and `dynamic` select the everyday modes;
+`msi-cooling boost` and `msi-cooling toggle` remain available strictly as manual
+emergency Cooler Boost overrides (cycling from `boost` returns to `dynamic`).
 `msi-cooling curve` displays the active custom heat curve.
-`msi-cooling toggle` temporarily selects Boost and returns to the previous preset
-when repeated. `msi-cooler-boost` is retained as a compatibility command for that
-toggle; the F7 bindings use `cycle` instead.
+`msi-cooler-boost` is retained as a compatibility command for the manual toggle;
+the F7 bindings use `cycle` instead.
 
 Selection notifications appear immediately and replace the recent cooling toast.
 They acknowledge the saved selection; hardware follows on the next controller
